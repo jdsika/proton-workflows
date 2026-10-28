@@ -28,10 +28,13 @@ filter does.
 rules put it today (moves only). A rule with a home folder moves its mail
 there. Mail whose rule keeps new mail in INBOX, mail no rule matches and your
 own mail stay in INBOX only while open (starred, or unread and arrived from
---open-since on); otherwise it goes to the rule's `history_folder`, or to
-Archive. A source other than INBOX and Archive is being dissolved, so its
-leftover mail goes to Archive too, and open mail from it goes to INBOX.
-Starred mail never leaves INBOX.
+--open-since on); otherwise it goes to the rule's `history_folder`, else to the
+folder of the first home rule that also matches (a thread stays together),
+else to Archive. A source other than INBOX and Archive is being dissolved, so
+its leftover mail goes to Archive too; its unread recent mail returns to INBOX
+unless the sender failed DMARC or Proton scored it as spam, and its stars
+don't count (old filters starred whole senders). Starred mail never leaves
+INBOX, and Archive is never emptied into INBOX. Moves come in chunks of 1,000.
 
 Rule keys:
   name             label for reports and the Sieve comment (required)
@@ -413,14 +416,27 @@ def mailbox_of(folder):
     return "Folders/" + folder
 
 
+REFILE_CHUNK = 1000   # messages per move action, so a plan's journal shows progress
+
+
+def _home(rule):
+    folder = (rule or {}).get("folder") or ""
+    return folder if folder and folder.lower() not in SYSTEM_TARGETS else ""
+
+
 def refile_plan(rules, records, mailboxes, sources, open_since, own=()):
     """Return (actions, rows): moves that file the mail in `sources` where the rules put it.
 
     Nothing is created; every target must exist. Rules are applied first-match
     as in the filter, own mail counts as matching no rule, and Archive is never
-    emptied into INBOX (Archive means done).
+    emptied into INBOX (Archive means done). Handled mail of an INBOX rule goes
+    to its `history_folder`, else where the first matching home rule would file
+    it (so a thread stays together), else to Archive. A star keeps mail open
+    only in INBOX; mail from elsewhere returns to INBOX only when unread, recent
+    and neither a DMARC failure nor spam.
     """
     starred = {r["internal_id"] for r in records if r["mailbox"] == "Starred" and r.get("internal_id")}
+    home_rules = [rule for rule in rules if _home(rule)]
     rows, seen = [], set()
     moves = collections.defaultdict(list)   # (source, target) -> messages
     for r in records:
@@ -432,15 +448,24 @@ def refile_plan(rules, records, mailboxes, sources, open_since, own=()):
             continue
         seen.add(r["internal_id"])
         rule = None if (r["from_addr"] or "") in own else first_match(rules, r)
-        home = (rule or {}).get("folder") or ""
         is_starred = r["internal_id"] in starred
-        is_open = is_starred or (not r["seen"] and (r["received"] or r["date"] or "") >= open_since)
-        if home and home.lower() not in SYSTEM_TARGETS:
-            target, why = mailbox_of(home), "home folder"
+        recent_unread = not r["seen"] and (r["received"] or r["date"] or "") >= open_since
+        if r["mailbox"] != "INBOX":
+            # Nothing comes back into INBOX on a forged or spam-scored sender.
+            recent_unread = (recent_unread and r.get("dmarc") != "fail" and r.get("spam_action") not in SPAM_VERDICTS
+                             and (r.get("spam_score") or 0) < PHISHING_SCORE)
+        is_open = (is_starred and r["mailbox"] == "INBOX") or recent_unread
+        later_home = first_match(home_rules, r) if rule and not _home(rule) else None
+        if _home(rule):
+            target, why = mailbox_of(_home(rule)), "home folder"
+        elif rule and (rule.get("folder") or "").lower() == "archive":
+            target, why = "Archive", "rule files to Archive"
         elif is_open:
             target, why = "INBOX", "open"
         elif rule and rule.get("history_folder"):
             target, why = mailbox_of(rule["history_folder"]), "handled, history folder"
+        elif later_home:
+            target, why = mailbox_of(_home(later_home)), "handled, home of the next matching rule"
         else:
             target, why = "Archive", "handled" if rule else "handled, no rule"
         if is_starred and r["mailbox"] == "INBOX":
@@ -457,9 +482,11 @@ def refile_plan(rules, records, mailboxes, sources, open_since, own=()):
     missing = sorted({target for _, target in moves if target not in mailboxes})
     if missing:
         raise ValueError(f"targets missing in the mailbox: {missing} (create them first)")
-    actions = [{"type": "move_messages", "from_mailbox": source, "to_mailbox": target,
-                "messages": sorted(msgs, key=lambda m: m["uid"])}
-               for (source, target), msgs in sorted(moves.items())]
+    actions = []
+    for (source, target), msgs in sorted(moves.items()):
+        msgs = sorted(msgs, key=lambda m: m["uid"])
+        actions += [{"type": "move_messages", "from_mailbox": source, "to_mailbox": target,
+                     "messages": msgs[i:i + REFILE_CHUNK]} for i in range(0, len(msgs), REFILE_CHUNK)]
     return actions, rows
 
 

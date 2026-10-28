@@ -1,5 +1,6 @@
 """Tests for protonflow.mail_rules: matching, Sieve output and the retro plan."""
 import unittest
+import unittest.mock
 
 from protonflow import mail_apply, mail_rules
 
@@ -258,6 +259,37 @@ class RefilePlanTest(unittest.TestCase):
             MAILBOXES, {"INBOX"}, OPEN_SINCE, own={"robot@example.com"})
         self.assertEqual(changes(actions), {("move_messages", "INBOX", "Archive"): ["m1"]})
         self.assertEqual(len(rows), 1)
+
+    def test_handled_inbox_mail_follows_the_next_matching_home_rule(self):
+        rules = [{"name": "GitHub: needs you", "from": ["n@github.example"], "subject": ["ping"], "folder": "inbox"},
+                 {"name": "Bill: school", "from": ["@school.example"], "labels": ["Bill"], "folder": "inbox",
+                  "history_folder": "School"},
+                 {"name": "Home: GitHub", "from": ["n@github.example"], "folder": "Work"},
+                 {"name": "Home: school", "from": ["@school.example"], "folder": "Finance"}]
+        ping = record("m1", "n@github.example", "2026-03-01", seen=True)
+        ping["subject"] = "ping"
+        actions, rows = mail_rules.refile_plan(
+            rules, [ping, record("m2", "head@school.example", "2026-03-01", seen=True)], MAILBOXES, {"INBOX"}, OPEN_SINCE)
+        self.assertEqual(targets(rows), {"m1": ("Folders/Work", "handled, home of the next matching rule"),
+                                         "m2": ("Folders/School", "handled, history folder")})
+
+    def test_stars_outside_inbox_and_forged_or_spam_mail_do_not_return_to_inbox(self):
+        records = [record("m1", "nobody@example.net", "2026-03-01", mailbox="Folders/Finance", seen=True),
+                   record("m1", "nobody@example.net", "2026-03-01", mailbox="Starred", uid=90),
+                   record("m2", "nobody@example.net", "2026-10-01", mailbox="Folders/Finance", dmarc="fail"),
+                   record("m3", "nobody@example.net", "2026-10-01", mailbox="Folders/Finance", spam_score=101),
+                   record("m4", "nobody@example.net", "2026-10-01", mailbox="Folders/Finance")]
+        _, rows = refile(records, sources=("Folders/Finance",))
+        self.assertEqual({i: t for i, (t, _) in targets(rows).items()},
+                         {"m1": "Archive", "m2": "Archive", "m3": "Archive", "m4": "INBOX"})
+
+    def test_archive_rule_and_chunking(self):
+        rules = [{"name": "Home: archive", "from": ["@old.example"], "folder": "archive"}]
+        records = [record(f"m{i}", "x@old.example", "2026-10-01") for i in range(1, 6)]
+        with unittest.mock.patch.object(mail_rules, "REFILE_CHUNK", 2):
+            actions, rows = mail_rules.refile_plan(rules, records, MAILBOXES, {"INBOX"}, OPEN_SINCE)
+        self.assertEqual({r["why"] for r in rows}, {"rule files to Archive"})
+        self.assertEqual([len(a["messages"]) for a in actions], [2, 2, 1])
 
     def test_missing_target_is_refused(self):
         with self.assertRaisesRegex(ValueError, "Folders/School"):
