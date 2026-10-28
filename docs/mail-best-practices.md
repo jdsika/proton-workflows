@@ -35,7 +35,8 @@ and may change without notice.
    (and headers such as `List-Unsubscribe`). An important message gets a
    status label plus a star and **stays in the inbox** until it's done.
 4. **Few, shallow "home" folders, filled automatically.** One home per
-   message, by area of life or work, at most two levels used. Heavy manual
+   message, by area of life or work, two levels (three only to split a very
+   large stream, e.g. notifications per organisation). Heavy manual
    filing doesn't make mail easier to find than search does. [B1]
 5. **Labels carry cross-cutting facts and state.** Use them for things a
    folder can't express: `Action`, `Waiting`, `Bill`, `Contract`, `Tax`,
@@ -56,8 +57,31 @@ new mail ─▶ noise? (bulk, notifications)  ─▶ Newsletters / Notifications
         │       ─▶ stays in INBOX, labels Action + Bill/Contract/Tax/Official, starred
         └─▶ otherwise ─▶ its home folder (+ topic labels)
 
-done    ─▶ unstar, remove Action, move to its home folder (type labels stay)
+done    ─▶ Archive (one key; type labels stay, so search finds it)
+          stars and Action on archived mail are cleared by a periodic, reviewed plan
 ```
+
+## Naming conventions
+
+- **One source of truth.** All sorting lives in the rules file and compiles to
+  one generated filter. Hand-made filters are retired: switched off first,
+  deleted after a quiet week or two. The generated filter's name says it is
+  generated and must not be edited in the web app.
+- **Rules:** `<area>: <what> (<who>)`. The area is the purpose, e.g. `Bill`,
+  `Tax`, `Security`, `Kids`, `Home`, `Unverified`; the parentheses name the
+  senders, e.g. `Bill: card statement (TF Bank)`. Reasons, such as a weak
+  DMARC policy, go in comments, not in the name.
+- **Folders:** English category names, singular where natural (`Finance`,
+  `Travel`, `Shopping`, `Accounts`). Proper names stay as written (an
+  organisation, a school, a project). At most three levels. No folder per
+  sender or vendor: a sender is a search, not a folder.
+- **Labels:** one English word, capitalised, that says what kind of mail it
+  is or what to do (`Action`, `Bill`, `Security`), never who sent it. A label
+  never repeats a folder, and never shares its name with a top-level folder
+  (the server refuses that).
+- **Renames** only through the write gate: create the new folder or label,
+  point the filter at it, move the mail, then delete the empty old one.
+  Never rename something a live filter still names.
 
 ## Implementation notes
 

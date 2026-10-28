@@ -196,5 +196,82 @@ class RetroPlanTest(unittest.TestCase):
         self.assertIn("- nothing to do, open, but no sender proof (DMARC pass, no spam or phishing score): 1", text)
 
 
+REFILE_RULES = [
+    {"name": "Bill: example", "from": ["billing@example.com"], "labels": ["Bill"], "folder": "inbox", "star": True},
+    {"name": "Kids: school", "from": ["@school.example"], "labels": ["Kids"], "folder": "inbox",
+     "history_folder": "School"},
+    {"name": "Home: work", "from": ["robot@example.com"], "folder": "Work"},
+]
+
+
+def refile(records, sources=("INBOX",), mailboxes=MAILBOXES):
+    return mail_rules.refile_plan(REFILE_RULES, records, mailboxes, set(sources), OPEN_SINCE)
+
+
+def targets(rows):
+    return {r["record"]["internal_id"]: (r["target"], r["why"]) for r in rows}
+
+
+class RefilePlanTest(unittest.TestCase):
+    def test_home_folder_open_history_and_archive(self):
+        actions, rows = refile([
+            record("m1", "robot@example.com", "2026-10-01"),                      # home rule, even if unread
+            record("m2", "billing@example.com", "2026-10-01"),                    # open: unread and recent
+            record("m3", "billing@example.com", "2026-03-01", seen=True),         # handled → Archive
+            record("m4", "teacher@school.example", "2026-03-01", seen=True),      # handled → history folder
+            record("m5", "nobody@example.net", "2026-03-01", seen=True),          # no rule → Archive
+            record("m6", "nobody@example.net", "2026-03-01", seen=True),          # starred → stays
+            record("m6", "nobody@example.net", "2026-03-01", mailbox="Starred", uid=90)])
+        self.assertEqual(targets(rows), {
+            "m1": ("Folders/Work", "home folder"), "m2": ("INBOX", "open"), "m3": ("Archive", "handled"),
+            "m4": ("Folders/School", "handled, history folder"), "m5": ("Archive", "handled, no rule"),
+            "m6": ("INBOX", "starred")})
+        self.assertEqual(changes(actions), {("move_messages", "INBOX", "Folders/Work"): ["m1"],
+                                            ("move_messages", "INBOX", "Archive"): ["m3", "m5"],
+                                            ("move_messages", "INBOX", "Folders/School"): ["m4"]})
+
+    def test_dissolved_folder_sends_open_mail_to_inbox_and_the_rest_to_archive(self):
+        actions, _ = refile([record("m1", "billing@example.com", "2026-10-01", mailbox="Folders/Finance"),
+                             record("m2", "billing@example.com", "2026-03-01", mailbox="Folders/Finance", seen=True)],
+                            sources=("Folders/Finance",))
+        self.assertEqual(changes(actions), {("move_messages", "Folders/Finance", "INBOX"): ["m1"],
+                                            ("move_messages", "Folders/Finance", "Archive"): ["m2"]})
+
+    def test_archive_is_never_emptied_into_inbox_and_stays_put_for_handled_mail(self):
+        actions, rows = refile([record("m1", "billing@example.com", "2026-10-01", mailbox="Archive"),
+                                record("m2", "nobody@example.net", "2026-01-05", mailbox="Archive"),
+                                record("m3", "robot@example.com", "2026-01-05", mailbox="Archive")],
+                               sources=("Archive",))
+        self.assertEqual(changes(actions), {("move_messages", "Archive", "Folders/Work"): ["m3"]})
+        self.assertEqual(targets(rows)["m1"], ("Archive", "open (Archive means done)"))
+
+    def test_starred_mail_never_leaves_inbox_even_for_a_home_rule(self):
+        actions, rows = refile([record("m1", "robot@example.com", "2026-03-01", seen=True),
+                                record("m1", "robot@example.com", "2026-03-01", mailbox="Starred", uid=90)])
+        self.assertEqual(actions, [])
+        self.assertEqual(targets(rows)["m1"], ("INBOX", "starred"))
+
+    def test_own_mail_counts_as_no_rule_and_other_mailboxes_are_untouched(self):
+        actions, rows = mail_rules.refile_plan(
+            REFILE_RULES, [record("m1", "robot@example.com", "2026-03-01", seen=True),
+                           record("m2", "robot@example.com", "2026-03-01", mailbox="Folders/Finance", seen=True)],
+            MAILBOXES, {"INBOX"}, OPEN_SINCE, own={"robot@example.com"})
+        self.assertEqual(changes(actions), {("move_messages", "INBOX", "Archive"): ["m1"]})
+        self.assertEqual(len(rows), 1)
+
+    def test_missing_target_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "Folders/School"):
+            refile([record("m1", "teacher@school.example", "2026-03-01", seen=True)],
+                   mailboxes=MAILBOXES - {"Folders/School"})
+
+    def test_history_folders_and_extra_labels_count_as_targets(self):
+        labels, folders = mail_rules.missing_targets(REFILE_RULES, MAILBOXES - {"Folders/School"},
+                                                     extra_labels=["Waiting"])
+        self.assertEqual((labels, folders), (["Waiting"], ["School"]))
+        rows = refile([record("m1", "robot@example.com", "2026-03-01", seen=True)])[1]
+        text = mail_rules.refile_summary({"plan_id": "t", "snapshot": "s", "actions": []}, rows, OPEN_SINCE)
+        self.assertIn("| INBOX | Work | 1 |", text)
+
+
 if __name__ == "__main__":
     unittest.main()
