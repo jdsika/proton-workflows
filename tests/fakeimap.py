@@ -159,6 +159,7 @@ class FakeServer:
             # Like gluon: a failed SELECT leaves the previous selection active.
             return [], "NO [NONEXISTENT] no such mailbox"
         self.selected = name
+        self.readonly = readonly  # Bridge refuses COPY/MOVE/STORE/EXPUNGE in an EXAMINE'd mailbox
         box = self.boxes[name]
         return [f"* {len(box['messages'])} EXISTS", "* 0 RECENT", f"* OK [UIDVALIDITY {box['uidvalidity']}] ok",
                 "* FLAGS (\\Seen \\Flagged \\Deleted)"], f"OK [{'READ-ONLY' if readonly else 'READ-WRITE'}] done"
@@ -245,6 +246,8 @@ class FakeServer:
         return ["* SEARCH" + "".join(f" {uid}" for uid in sorted(hits))], "OK done"
 
     def _uid_store(self, uidset, op, flags):
+        if getattr(self, "readonly", False):
+            return [], "NO the mailbox is read-only"
         flags = set(flags.strip("()").split())
         for uid in expand(uidset):
             m = self._box()["messages"].get(uid)
@@ -253,6 +256,8 @@ class FakeServer:
         return [], "OK done"
 
     def _expunge(self, uidset=None):
+        if getattr(self, "readonly", False):
+            return [], "NO the mailbox is read-only"
         box = self._box()
         lines = []
         for uid in sorted(box["messages"]):
@@ -265,6 +270,8 @@ class FakeServer:
         return self._expunge(uidset)
 
     def _transfer(self, uidset, dest, move):
+        if getattr(self, "readonly", False):
+            return [], "NO the mailbox is read-only"  # observed on Bridge 2026-10-28 for UID COPY
         if dest not in self.boxes:
             return [], "NO [TRYCREATE] no such mailbox"
         src, dst = self._box(), self.boxes[dest]

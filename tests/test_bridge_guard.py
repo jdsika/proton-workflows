@@ -324,3 +324,15 @@ class Mutf7Tests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RefreshCapabilitiesTest(unittest.TestCase):
+    def test_capabilities_are_reread_after_login(self):
+        # Bridge's greeting lacks MOVE/UIDPLUS/UNSELECT; they appear after login.
+        server = fakeimap.standard_server()
+        server.capabilities = ("IMAP4REV1", "IDLE", "ID", "STARTTLS", "MOVE", "UIDPLUS", "UNSELECT")
+        conn = fakeimap.make_connection(bridge.ReadOnlyIMAP4, server)
+        conn.capabilities = ("IMAP4REV1", "IDLE", "ID", "STARTTLS")  # what imaplib cached at connect
+        caps = bridge.refresh_capabilities(conn)
+        self.assertIn("UIDPLUS", caps)
+        self.assertIn("UIDPLUS", conn.capabilities)

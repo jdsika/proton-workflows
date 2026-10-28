@@ -489,6 +489,11 @@ class Applier:
         self.messages_done[action["type"]] += len(messages)
         self._record(index, action, "done", messages=messages, **extra)
 
+    def _unselect(self):
+        """UNSELECT only when a mailbox is open (a skipped action may never have opened one)."""
+        if getattr(self.conn, "state", None) == "SELECTED":
+            self.conn.unselect()
+
     def _open(self, name, readonly):
         total, uidvalidity = bridge.open_mailbox(self.conn, bridge.encode_mutf7(name), readonly=readonly)
         return total, uidvalidity
@@ -558,6 +563,10 @@ class Applier:
         used when the fetched identity matches, or (undo) a search finds it
         exactly once.
         """
+        if self._exists(mailbox) is False:
+            # The mailbox is gone (e.g. an undo replayed after the folder was
+            # deleted): nothing to verify, nothing to touch. Skip, don't stop.
+            return None, [], [(m, f"mailbox {mailbox!r} does not exist") for m in messages]
         _, uidvalidity = self._open(mailbox, readonly)
         ok, skipped, verify, locate = [], [], [], []
         for m in messages:
@@ -612,7 +621,7 @@ class Applier:
                     internal.add(ident["internal_id"])
                 if ident["message_id"]:
                     mids.add(ident["message_id"])
-        self.conn.unselect()
+        self._unselect()
         return internal, mids
 
     # --- message actions
@@ -632,7 +641,7 @@ class Applier:
             self._done_messages(index, action, [{**_identity(m), "uid": uid, "dest_uid": mapping.get(uid)}
                                                 for uid, m, _ in batch],
                                 uidvalidity=uidvalidity, dest_uidvalidity=dest_uidvalidity)
-        self.conn.unselect()
+        self._unselect()
 
     def do_add_label(self, index, action):
         if action["mailbox"] is None:  # undo of remove_label without a known folder
@@ -656,7 +665,9 @@ class Applier:
                 return ident["internal_id"] in internal
             return bool(ident["message_id"]) and ident["message_id"] in mids
 
-        uidvalidity, ok, skipped = self._resolve(action["mailbox"], action["messages"], readonly=True)
+        # Bridge refuses UID COPY from a mailbox opened with EXAMINE ("the
+        # mailbox is read-only"), so the source is opened read-write.
+        uidvalidity, ok, skipped = self._resolve(action["mailbox"], action["messages"], readonly=False)
         skipped += [(m, "already labelled") for _, m, ident in ok if labelled(ident)]
         ok = [item for item in ok if not labelled(item[2])]
         self._skip_messages(index, action, skipped)
@@ -668,7 +679,7 @@ class Applier:
             self._done_messages(index, action, [{**_identity(m), "uid": uid, "dest_uid": mapping.get(uid)}
                                                 for uid, m, _ in batch],
                                 uidvalidity=uidvalidity, dest_uidvalidity=dest_uidvalidity)
-        self.conn.unselect()
+        self._unselect()
 
     def do_remove_label(self, index, action):
         if "UIDPLUS" not in getattr(self.conn, "capabilities", ()):
@@ -694,7 +705,7 @@ class Applier:
                 raise ServerError(f"UID EXPUNGE: {typ} {data}")
             self._done_messages(index, action, [{**_identity(m), "uid": uid, "folder": m.get("folder")}
                                                 for uid, m, _ in batch], uidvalidity=uidvalidity)
-        self.conn.unselect()
+        self._unselect()
 
     def do_flag(self, index, action):
         uidvalidity, ok, skipped = self._resolve(action["mailbox"], action["messages"], readonly=False)
@@ -709,7 +720,7 @@ class Applier:
                                                   ("+" if wanted else "-") + "FLAGS.SILENT", f"({action['flag']})"))
             self._done_messages(index, action, [{**_identity(m), "uid": uid} for uid, m in batch],
                                 uidvalidity=uidvalidity)
-        self.conn.unselect()
+        self._unselect()
 
     def _place(self, messages):
         """{folder: [messages]} by searching every folder; None for the ones not found."""
@@ -723,7 +734,7 @@ class Applier:
                 break
             self._open(folder, readonly=True)
             located = self._locate_many(pending)
-            self.conn.unselect()
+            self._unselect()
             still = []
             for i, m in enumerate(pending):
                 (placed[folder] if isinstance(located.get(i), tuple) else still).append(m)

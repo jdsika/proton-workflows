@@ -343,7 +343,22 @@ def connect(reason, approved_plan=None, digest=None):
     conn = cls(cfg["host"], cfg["port"])
     conn.starttls(ssl_context=ctx)
     conn.login(cfg["user"], cfg["password"])
+    refresh_capabilities(conn)
     return conn
+
+
+def refresh_capabilities(conn):
+    """Re-read CAPABILITY after login and store it on the connection.
+
+    imaplib caches the pre-login greeting, in which Bridge advertises only
+    IMAP4rev1/IDLE/ID/STARTTLS; MOVE, UIDPLUS and UNSELECT appear only after
+    login (observed 2026-10-28). Code that checks `conn.capabilities` needs
+    the post-login list.
+    """
+    typ, data = conn.capability()
+    if typ == "OK" and data and data[-1]:
+        conn.capabilities = tuple(_text(data[-1]).upper().split())
+    return conn.capabilities
 
 
 def decode_mutf7(name):

@@ -397,6 +397,23 @@ class UndoTests(ApplyTestCase):
         for name in ("Folders/Work/New", "Folders/Work/Newer", "Folders/Newest", "Labels/Later"):
             self.assertNotIn(name, self.server.boxes)
 
+    def test_undo_skips_actions_whose_mailbox_is_gone(self):
+        plan = self.write_plan([{"type": "move_messages", "from_mailbox": "INBOX", "to_mailbox": "Folders/Work",
+                                 "messages": [message(self.server, "INBOX", 1)]}])
+        self.approve(plan)
+        code, _ = self.run_cli("apply", plan)
+        self.assertEqual(code, 0)
+        del self.server.boxes["Folders/Work"]  # folder removed before the undo runs
+        journal = self.journals("*.jsonl")[0]
+        self.approve(journal)
+        code, out = self.run_cli("undo", journal)
+        self.assertEqual(code, 2, out)  # finished with skips, not stopped
+        undo_journal = self.journals("*-undo-*.jsonl")[0]
+        records = [json.loads(line) for line in undo_journal.read_text(encoding="utf-8").splitlines()]
+        reasons = [m.get("reason", "") for r in records if r.get("status") == "skipped"
+                   for m in (r.get("messages") or []) if isinstance(m, dict)]
+        self.assertTrue(any("does not exist" in reason for reason in reasons), records)
+
     def test_double_undo_redoes(self):
         self.apply_and_undo([
             {"type": "move_messages", "from_mailbox": "INBOX", "to_mailbox": "Folders/Work",
