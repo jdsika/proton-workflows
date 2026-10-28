@@ -17,8 +17,9 @@ own Proton account with their own settings.
   always fine. Connections are read-only by default: `bridge.connect()` refuses
   every IMAP command that changes state. Any write (moving or labeling mail,
   creating folders, filters, Drive or Calendar changes) goes through the
-  [write gate](docs/write-gate.md): plan → review → explicit approval of that
-  exact plan → journaled apply → undo available.
+  [write gate](docs/write-gate.md): plan → adversarial review by an
+  independent reviewer → explicit human approval of that exact plan →
+  journaled apply → undo available.
 
 ## Setup (per person)
 
@@ -60,6 +61,7 @@ protonflow/          Python package (stdlib only)
   mail_inventory.py  folders/labels with message counts (read-only)
   mail_snapshot.py   header snapshot of all mailboxes (read-only)
   mail_report.py     how mail is filed and labeled today
+  mail_rules.py      sorting rules: dry run against a snapshot, compile to Sieve
 docs/                design notes and decisions
   mail-best-practices.md  how to structure Proton Mail (folders, labels, filters)
   mail.md                 mail reorganization process
