@@ -61,6 +61,9 @@ protonflow/          Python package (stdlib only)
   mail_snapshot.py   header snapshot of all mailboxes (read-only)
   mail_report.py     how mail is filed and labeled today
 docs/                design notes and decisions
+  mail-best-practices.md  how to structure Proton Mail (folders, labels, filters)
+  mail.md                 mail reorganization process
+  write-gate.md           how every write is reviewed and approved
 .env.example         template for your personal .env
 ```
 
