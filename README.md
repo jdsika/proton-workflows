@@ -34,7 +34,8 @@ own Proton account with their own settings.
 5. Install Python 3.13 (stdlib only, nothing else to install) and check:
 
    ```powershell
-   python -m protonflow.mail_inventory
+   python -m unittest discover -s tests   # offline, touches nothing
+   python -m protonflow.mail_inventory    # read-only, needs Bridge and Pass
    ```
 
 ## How the pieces connect
@@ -57,15 +58,17 @@ carry any number of **labels**, which appear as mailboxes under `Labels/...`.
 protonflow/          Python package (stdlib only)
   config.py          per-person settings from .env
   creds.py           credential lookup via Proton Pass
-  bridge.py          read-only-by-default IMAP connection to Bridge
+  bridge.py          guarded IMAP connection to Bridge: read-only, or gated by an approved plan
   mail_inventory.py  folders/labels with message counts (read-only)
   mail_snapshot.py   header snapshot of all mailboxes (read-only)
   mail_report.py     how mail is filed and labeled today
   mail_rules.py      sorting rules: dry run against a snapshot, compile to Sieve
+  mail_apply.py      check / apply / undo a plan through the write gate (journaled)
+tests/               unit tests against an in-memory IMAP server (no Bridge needed)
 docs/                design notes and decisions
   mail-best-practices.md  how to structure Proton Mail (folders, labels, filters)
   mail.md                 mail reorganization process
-  write-gate.md           how every write is reviewed and approved
+  write-gate.md           how every write is reviewed, approved, applied and undone
 .env.example         template for your personal .env
 ```
 

@@ -3,8 +3,12 @@
 Mailboxes are opened with EXAMINE and headers fetched with BODY.PEEK, so no
 flags change. `All Mail` is skipped: it is the union of the other folders.
 Output: <data dir>/snapshots/<timestamp>/{mailboxes.json,headers.jsonl}
+
+Each record carries the message's UID, the mailbox's UIDVALIDITY and Bridge's
+X-Pm-Internal-Id, which is what a plan needs to identify a message again.
 """
 import argparse
+import collections
 import datetime as dt
 import email
 import email.header
@@ -17,7 +21,8 @@ import time
 
 from . import bridge, config
 
-FIELDS = "MESSAGE-ID FROM TO CC SUBJECT DATE LIST-ID LIST-UNSUBSCRIBE"
+# X-Pm-Internal-Id is Bridge's stable per-message id (UIDs change on move).
+FIELDS = "MESSAGE-ID X-PM-INTERNAL-ID FROM TO CC SUBJECT DATE LIST-ID LIST-UNSUBSCRIBE"
 _UID_RE = re.compile(rb"UID (\d+)")
 _FLAGS_RE = re.compile(rb"FLAGS \(([^)]*)\)")
 
@@ -49,6 +54,7 @@ def parse_headers(raw):
     from_name, from_addr = email.utils.parseaddr(msg.get("From", ""))
     return {
         "message_id": (msg.get("Message-ID") or "").strip() or None,
+        "internal_id": (msg.get("X-Pm-Internal-Id") or "").strip() or None,
         "from_addr": from_addr.lower() or None,
         "from_name": _text(from_name) or None,
         "to": _addresses(msg, "To"),
@@ -61,11 +67,9 @@ def parse_headers(raw):
 
 
 def fetch_mailbox(conn, box, batch):
-    """Yield one record per message in the mailbox."""
-    typ, data = conn.select(bridge.quote(box["raw"]), readonly=True)
-    if typ != "OK":
-        raise RuntimeError(f"EXAMINE {box['name']!r} failed: {data}")
-    total = int(data[0])
+    """Yield one record per message in the mailbox; sets box["uidvalidity"]."""
+    total, uidvalidity = bridge.open_mailbox(conn, box["raw"], readonly=True)
+    box["uidvalidity"] = uidvalidity
     for start in range(1, total + 1, batch):
         end = min(start + batch - 1, total)
         typ, data = conn.fetch(f"{start}:{end}", f"(UID FLAGS BODY.PEEK[HEADER.FIELDS ({FIELDS})])")
@@ -84,6 +88,7 @@ def fetch_mailbox(conn, box, batch):
                 "mailbox": box["name"],
                 "kind": bridge.kind(box["name"]),
                 "uid": int(uid.group(1)) if uid else None,
+                "uidvalidity": uidvalidity,
                 "seen": bool(flags and b"\\Seen" in flags.group(1)),
             })
             yield record
@@ -99,19 +104,32 @@ def main():
     out = pathlib.Path(args.out) / dt.datetime.now().strftime("%Y%m%d-%H%M%S")
     out.mkdir(parents=True)
     conn = bridge.connect("Snapshot Proton Mail headers (read-only) to analyze folder and label structure")
+    duplicates = collections.Counter()
     try:
-        boxes = [b for b in bridge.list_mailboxes(conn) if b["selectable"] and b["name"] != "All Mail"]
-        (out / "mailboxes.json").write_text(
-            json.dumps(bridge.list_mailboxes(conn), ensure_ascii=False, indent=2), encoding="utf-8")
+        all_boxes = bridge.list_mailboxes(conn)
+        boxes = [b for b in all_boxes if b["selectable"] and b["name"] != "All Mail"]
+
+        def write_mailboxes():
+            (out / "mailboxes.json").write_text(
+                json.dumps(all_boxes, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        write_mailboxes()
         with open(out / "headers.jsonl", "w", encoding="utf-8") as fh:
             for box in boxes:
                 started, count = time.monotonic(), 0
                 for record in fetch_mailbox(conn, box, args.batch):
                     fh.write(json.dumps(record, ensure_ascii=False) + "\n")
                     count += 1
+                    if record["message_id"]:
+                        duplicates[(box["name"], record["message_id"])] += 1
                 print(f"{box['name']:<45} {count:>7}  {time.monotonic() - started:6.1f}s", flush=True)
+        write_mailboxes()  # now with uidvalidity per mailbox
     finally:
         conn.logout()
+    repeated = sum(1 for n in duplicates.values() if n > 1)
+    if repeated:
+        print(f"warning: {repeated} Message-IDs occur more than once within the same mailbox "
+              "(plans must identify those messages by internal id)")
     print(f"snapshot: {out}")
 
 

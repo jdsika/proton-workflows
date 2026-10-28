@@ -19,19 +19,84 @@ reviewed and explicitly approved before it runs.** This applies to Mail
    side effects. Each finding is fixed (which produces a new plan and a new
    review) or explicitly accepted. The review is stored next to the plan.
 4. **Approve.** The account owner explicitly approves *that* plan,
-   identified by its SHA-256, after reading the review. Approval never carries over to a different or regenerated plan.
-5. **Apply.** The apply step refuses to run unless the plan file's hash
-   matches the approved hash. Before each action it re-checks that the
-   message is still where the plan expects it; mismatches are skipped and
-   reported, never guessed. It works in small batches, stops at the first
-   error and journals every completed action to `data/journal/`.
-6. **Undo.** The journal can be replayed in reverse to restore the previous
-   state.
+   identified by its SHA-256, after reading the review. Approval never
+   carries over to a different or regenerated plan. The approval is a file
+   the owner writes by hand next to the plan:
+
+   ```
+   data/plans/<plan>.json            the plan (written by a tool)
+   data/plans/<plan>.json.approved   first token: the plan's sha256, then free text
+   ```
+
+   e.g. `3f2a...e9  approved after review R-12, 2026-01-31`. The hash to
+   approve is printed by `python -m protonflow.mail_apply check <plan>`.
+5. **Apply.** `python -m protonflow.mail_apply apply <plan>` reads the plan
+   file once, hashes exactly those bytes, runs the offline check on them and
+   then asks `bridge.connect(reason, approved_plan=<plan>, digest=…)` for a
+   writable connection. That call refuses unless the digest equals the hash
+   in `<plan>.approved`; nothing is connected or fetched from Pass before
+   that. Before each message action it re-checks that the mailbox's
+   UIDVALIDITY is unchanged and fetches `X-Pm-Internal-Id` (or, for messages
+   without one, Message-ID) at the planned UID; mismatches are skipped and
+   reported, never guessed. `add_label` also skips messages that already
+   carry the label, so an undo never removes a label the owner had set
+   before. It works in batches of at most 150 UIDs, stops at the first
+   server error and journals every completed step and every skip, only after
+   the server confirmed it, as one JSON line in
+   `data/journal/<plan_id>-<timestamp>.jsonl`. The line holds what is needed
+   to reverse the step (destination UIDs from `COPYUID`, internal ids, the
+   previous flag state). The summary never prints message contents. Plans
+   must be built from a snapshot taken with the current snapshot tool: older
+   snapshots have no `internal_id`/`uidvalidity` and `check` refuses such
+   plans.
+6. **Undo.** `python -m protonflow.mail_apply undo <journal>` builds the
+   inverse of every completed step, in reverse order, and runs it through the
+   same apply machinery: moved messages are moved back, added labels removed,
+   removed labels re-added, flags reverted, created folders and labels
+   deleted only if empty, renames reversed, deleted folders re-created
+   (empty). Messages are found through their recorded destination UID when
+   it still verifies, otherwise by one batched `UID SEARCH OR HEADER
+   X-Pm-Internal-Id …` per 150 ids followed by a fetch that compares the ids
+   exactly. Message-ID is searched only for messages that have no internal
+   id, and only a unique match counts; a refused search is a skip. An undo
+   is a write, so it needs `<journal>.approved` with the journal's sha256
+   (the apply step prints it) and writes a journal of its own, which can be
+   undone again the same way. A journal that stopped mid-way can be undone:
+   only the steps it recorded as done are reversed.
 
 ## Hard limits
 
-- No permanent deletion (expunging from a folder, emptying Trash) without its
-  own separate, explicit approval.
-- `Sent`, `Drafts`, `Spam` and `Trash` are not touched by sorting rules.
-- Read-only code paths use `bridge.connect()` (read-only). Only the apply
-  step may request `writable=True`.
+These are built into the writable connection (`bridge.GatedIMAP4`) and are
+not configurable:
+
+- Every write verb must match a fixed argument grammar (`MOVE`/`COPY`: one
+  UID set and one well-formed mailbox name; `STORE`: UID set,
+  `[+-]FLAGS[.SILENT]`, parenthesised flag list; `RENAME`: two mailbox names,
+  both checked; and so on). Anything else, including an argument with a
+  space, an empty argument, a staged literal for any verb but `APPEND`, or
+  a write verb the tool does not use (`SUBSCRIBE`, ACLs, quotas, metadata),
+  is refused before it reaches the socket.
+- No `DELETE` or `RENAME` of or onto `INBOX` or another system mailbox.
+  Protected names are compared case-insensitively and without a trailing
+  `/`, so no server-side normalisation can reach them.
+- `EXPUNGE`, `STORE \Deleted` and a raw `CLOSE` only inside `Labels/*`,
+  where an expunge merely removes the label, and only as `UID EXPUNGE`
+  (the server must advertise UIDPLUS; a plain `EXPUNGE` would also remove
+  other clients' `\Deleted` messages). The `close()` method is never used
+  and always raises; the tools use `unselect()`. There is no permanent
+  deletion of mail; emptying Trash or expunging a folder would need its
+  own tool and its own explicit approval.
+- No `MOVE`, `COPY` or `APPEND` whose destination or selected source is
+  `Trash`, `Spam`, `Drafts`, `Sent` or `All Mail`.
+- No `MOVE`, `COPY`, `STORE`, `EXPUNGE` or `CLOSE` unless the server
+  confirmed a `SELECT`/`EXAMINE` with a tagged OK: after a failed select
+  the selection is unknown (some servers keep the previous mailbox) and
+  writes are refused until the next successful select.
+- The plan check additionally refuses folders deeper than three levels,
+  moves into labels or virtual mailboxes, flags other than `\Flagged` and
+  `\Seen`, and deleting folders that still have children.
+- Every connection, read-only or gated, checks the verb of every command at
+  imaplib's lowest level (`_command`), including `xatom()` and `UID` sub-verbs,
+  and refuses raw `send()`, staged literals and arguments containing line
+  breaks. Read-only code paths use `bridge.connect(reason)`; only
+  `mail_apply` passes `approved_plan=`.
