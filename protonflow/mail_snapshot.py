@@ -31,6 +31,7 @@ _UID_RE = re.compile(rb"UID (\d+)")
 _FLAGS_RE = re.compile(rb"FLAGS \(([^)]*)\)")
 _INTERNALDATE_RE = re.compile(rb'INTERNALDATE "([^"]+)"')
 _DMARC_RE = re.compile(r"\bdmarc=(\w+)")
+_POLICY_RE = re.compile(r"\(p=(\w+)")
 
 
 def _text(value):
@@ -73,14 +74,28 @@ def dmarc_result(msg):
     Anyone can put an Authentication-Results header into a message, even one
     naming Proton's server, so a single "fail" or "none" anywhere wins.
     """
-    results = []
-    for value in msg.get_all("Authentication-Results") or []:
-        value = " ".join(str(value).split())
-        if value.lower().startswith(PROTON_AUTHSERV + ";"):
-            results += _DMARC_RE.findall(value.lower())
+    results = [r for value in _proton_results(msg) for r in _DMARC_RE.findall(value)]
     if not results:
         return None
     return "pass" if all(r == "pass" for r in results) else next(r for r in results if r != "pass")
+
+
+def dmarc_policy(msg):
+    """The sender domain's DMARC policy as Proton saw it ("reject", "quarantine", "none"), or None.
+
+    Taken from the comment of Proton's first DMARC result, e.g. "(p=quarantine dis=none)".
+    """
+    for value in _proton_results(msg):
+        if _DMARC_RE.search(value):
+            found = _POLICY_RE.search(value)
+            return found.group(1) if found else None
+    return None
+
+
+def _proton_results(msg):
+    """Authentication-Results values written under Proton's authserv-id, lower-cased, top first."""
+    values = (" ".join(str(v).split()).lower() for v in msg.get_all("Authentication-Results") or [])
+    return [v for v in values if v.startswith(PROTON_AUTHSERV + ";")]
 
 
 def _int(value):
@@ -105,6 +120,7 @@ def parse_headers(raw):
         "list_id": _text(msg.get("List-ID")),
         "bulk": bool(msg.get("List-Unsubscribe") or msg.get("List-ID")),
         "dmarc": dmarc_result(msg),
+        "dmarc_policy": dmarc_policy(msg),
         "spam_score": _int(msg.get("X-Pm-Spamscore")),
         "spam_action": (msg.get("X-Pm-Spam-Action") or "").strip().lower() or None,
     }

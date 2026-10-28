@@ -63,6 +63,20 @@ reviewed and explicitly approved before it runs.** This applies to Mail
    (the apply step prints it) and writes a journal of its own, which can be
    undone again the same way. A journal that stopped mid-way can be undone:
    only the steps it recorded as done are reversed.
+7. **Probe.** Applied is not the same as working. After every apply, a fresh
+   snapshot is compared with the plan (every label, star and move), and once
+   real mail arrives, `python -m protonflow.mail_probe --since <save time>`
+   compares where each new message landed with what the rules intend. It
+   lists failures, changes you may have made yourself, and new mail no rule
+   matched. The probe shares the rules' model, so it finds where the filter
+   (or an older one) deviates from the rules. Whether the rules capture the
+   intent is judged from the unmatched list and from the mail itself.
+8. **Filters** are installed in the web app (Bridge cannot manage them): the
+   labels and folders a filter names are created first (their own plan), the
+   approved text is pasted, its hash is checked in the page before Save and
+   again after a reload, and "Apply filter to existing emails" is never used.
+   Rollback restores the previous filter text before any undo deletes the
+   labels or folders it names.
 
 ## Hard limits
 

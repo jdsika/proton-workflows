@@ -11,14 +11,17 @@ rule wins, mirroring the `return` in the generated script.
 `plan` writes a write-gate plan (see docs/write-gate.md) that gives mail
 already received the labels and stars the rules would give it today. Mail that
 arrived from --since on gets its rule's type labels. Mail that is still *open*
-(arrived from --open-since on, and still in INBOX or unread) also gets the open
-labels (--open-label, default `Action`) and the star, but only when Proton
-recorded a DMARC pass and did not class it as spam. With --surface, open
-unread mail whose rule keeps it in INBOX is moved back to INBOX from the folder
-an older filter put it in; no other mail is moved (folders are re-filed by
-their own plans). With --create-missing, labels and folders the rules name but
-the mailbox lacks are created first. Mail from your own addresses (senders
-seen in Sent, plus --own-address) is skipped, as the filter does.
+(arrived from --open-since on, and still unread) also gets the open labels
+(--open-label, default `Action`) and the star, but only when Proton recorded
+a DMARC pass and neither a spam verdict nor its phishing score. With
+--surface, open mail whose rule keeps it in INBOX is moved back to INBOX from
+the folder an older filter put it in (never from Archive, never with a DMARC
+failure); no other mail is moved (folders are re-filed by their own plans).
+With --create-missing, labels and folders the rules name but the mailbox
+lacks are created first; they are also written to `create.json`, a plan of
+their own to apply before the filter that names them is saved. Mail from your
+own addresses (senders seen in Sent, plus --own-address) is skipped, as the
+filter does.
 
 Rule keys:
   name             label for reports and the Sieve comment (required)
@@ -206,6 +209,8 @@ def to_sieve(rules, source_hash):
 
 SYSTEM_TARGETS = ("inbox", "archive")
 SPAM_VERDICTS = ("spam", "phishing")
+# Proton scores "[Possible phishing attempt]" mail and every DMARC failure 101.
+PHISHING_SCORE = 100
 
 
 def own_addresses(records, minimum=2):
@@ -217,6 +222,10 @@ def own_addresses(records, minimum=2):
 def missing_targets(rules, mailboxes):
     """(labels, folder paths) the rules name but the mailbox lacks; folders parents first."""
     labels = sorted({l for rule in rules for l in rule.get("labels", []) if "Labels/" + l not in mailboxes})
+    existing = {n.removeprefix("Labels/").casefold(): n for n in mailboxes if n.startswith("Labels/")}
+    other_case = sorted(f"{l} (exists as {existing[l.casefold()]})" for l in labels if l.casefold() in existing)
+    if other_case:
+        raise ValueError(f"labels exist with different case: {other_case}; use the existing spelling")
     folders = []
     for rule in rules:
         folder = rule.get("folder")
@@ -246,10 +255,10 @@ def retro_plan(rules, records, mailboxes, since, open_since, open_labels, own=()
     mailbox names, `since` and `open_since` ISO dates compared with the arrival
     time. Only rules with labels or a star count. A message gets the open
     labels and the star only while it is open (arrived from `open_since` on and
-    still in INBOX or unread) and trusted (Proton recorded dmarc=pass and no
-    spam verdict). With `surface`, open unread mail whose rule keeps it in
-    INBOX is moved there. Mail in protected mailboxes or from `own` addresses
-    is left alone.
+    still unread) and trusted (Proton recorded dmarc=pass, no spam verdict, no
+    phishing score). With `surface`, open mail whose rule keeps it in INBOX is
+    moved there from any folder but Archive, unless its DMARC failed. Mail in
+    protected mailboxes or from `own` addresses is left alone.
     """
     has_label = collections.defaultdict(set)
     starred = set()
@@ -285,18 +294,28 @@ def retro_plan(rules, records, mailboxes, since, open_since, open_labels, own=()
             row["skip"] = "own address"
             continue
         # "dunno" is Proton's value for internal and imported mail, not a verdict.
-        spam = r["spam_action"] in SPAM_VERDICTS
+        spam = r["spam_action"] in SPAM_VERDICTS or (r.get("spam_score") or 0) >= PHISHING_SCORE
         row["trusted"] = trusted = r["dmarc"] == "pass" and not spam
-        row["open"] = is_open = arrived >= open_since and (r["mailbox"] == "INBOX" or not r["seen"])
+        # Unread only: an INBOX that holds years of mail is no to-do list.
+        row["open"] = is_open = arrived >= open_since and not r["seen"]
         give_open = is_open and trusted
         row["add"] = [l for l in rule.get("labels", [])
                       if (give_open or l not in open_labels) and l not in has_label[r["internal_id"]]]
         row["star"] = bool(rule.get("star")) and give_open and r["internal_id"] not in starred
-        row["move"] = (surface and is_open and not r["seen"] and not spam and r["mailbox"] != "INBOX"
+        # Surface only from folders an older filter filed into: Archive means done.
+        # A DMARC failure (a forged sender of a domain that enforces DMARC) never
+        # moves; "none" may, since a domain without a policy proves nothing either way.
+        row["move"] = (surface and is_open and not spam and r["dmarc"] != "fail"
+                       and r["mailbox"] not in ("INBOX", "Archive")
                        and (rule.get("folder") or "").lower() == "inbox")
         if not (row["add"] or row["star"] or row["move"]):
-            older_only = not is_open and not [l for l in rule.get("labels", []) if l not in open_labels]
-            row["skip"] = "older; its rule only adds open labels or a star" if older_only else "already labelled"
+            wants_open = bool(rule.get("star")) or bool(set(rule.get("labels", [])) & set(open_labels))
+            if not is_open and not [l for l in rule.get("labels", []) if l not in open_labels]:
+                row["skip"] = "not open; its rule only adds open labels or a star"
+            elif is_open and not trusted and wants_open:
+                row["skip"] = "open, but no sender proof (DMARC pass, no spam or phishing score)"
+            else:
+                row["skip"] = "already labelled"
         message = {"uid": r["uid"], "uidvalidity": r["uidvalidity"], "internal_id": r["internal_id"],
                    "message_id": r["message_id"], "rule": rule["name"]}
         for label in row["add"]:
@@ -347,7 +366,7 @@ def retro_summary(plan, rows, since, open_since):
     table = ["| arrived | state | from | subject | folder | rule | changes |", "|---|---|---|---|---|---|---|"]
     out = [f"# Plan {plan['plan_id']}: labels, stars and INBOX for mail already received", "",
            f"Snapshot `{plan['snapshot']}`. Mail that arrived since {since}. Open = arrived since {open_since} and "
-           "still in INBOX or unread; open labels and the star only with a DMARC pass and no spam verdict.", "",
+           "still unread; open labels and the star only with a DMARC pass and no spam or phishing score.", "",
            f"- messages matched: {len(rows)} ({len(open_rows)} open)",
            "- create: " + (", ".join(creates) or "nothing"),
            "- labels to add: " + (", ".join(f"{l} {n}" for l, n in added.most_common()) or "none"),
@@ -504,6 +523,13 @@ def main():
         out.parent.mkdir(parents=True, exist_ok=True)
         (out.parent / "summary.md").write_text(retro_summary(plan, rows, since, open_since),
                                                encoding="utf-8", newline="\n")
+        creates = [a for a in actions if a["type"].startswith("create_")]
+        if creates:
+            # Applied first, so the filter naming these can be saved before any
+            # message changes; plan.json then reports them as already existing.
+            create = {**plan, "plan_id": plan_id + "-create", "actions": creates}
+            (out.parent / "create.json").write_text(json.dumps(create, ensure_ascii=False, indent=1) + "\n",
+                                                    encoding="utf-8", newline="\n")
         text = json.dumps(plan, ensure_ascii=False, indent=1) + "\n"
     else:
         text = to_sieve(rules, source_hash)

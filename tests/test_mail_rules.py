@@ -14,16 +14,18 @@ RULES = [
 MAILBOXES = {"INBOX", "Archive", "Trash", "Starred", "Folders/Finance", "Folders/Work", "Folders/School",
              "Labels/Action", "Labels/Bill", "Labels/Unverified", "Labels/Kids"}
 SINCE, OPEN_SINCE = "2026-01-01", "2026-09-01"
+FLAGGED = "\\Flagged"
 
 
-def record(internal_id, sender, date, mailbox="INBOX", uid=None, seen=True, dmarc="pass", spam_action="inbox"):
+def record(internal_id, sender, date, mailbox="INBOX", uid=None, seen=False, dmarc="pass", spam_action="inbox",
+           spam_score=0):
     kind = "label" if mailbox.startswith("Labels/") else "folder" if mailbox.startswith("Folders/") else (
         "virtual" if mailbox == "Starred" else "system")
     return {"internal_id": internal_id, "message_id": f"<{internal_id}@example>", "from_addr": sender,
             "from_name": None, "subject": "Invoice", "to": [], "cc": [], "date": f"{date}T08:00:00+00:00",
             "received": f"{date}T08:00:05+00:00", "bulk": False, "mailbox": mailbox, "kind": kind,
             "uid": uid or int(internal_id[1:]), "uidvalidity": 7, "seen": seen, "dmarc": dmarc,
-            "spam_score": 0, "spam_action": spam_action}
+            "spam_score": spam_score, "spam_action": spam_action}
 
 
 def plan(records, mailboxes=MAILBOXES, **kw):
@@ -68,42 +70,45 @@ class RetroPlanTest(unittest.TestCase):
             ("add_label", "INBOX", "Action"): ["m1"],
             ("add_label", "INBOX", "Bill"): ["m1"],
             ("add_label", "Folders/Finance", "Bill"): ["m2"],
-            ("flag", "INBOX", "\\Flagged"): ["m1"],
+            ("flag", "INBOX", FLAGGED): ["m1"],
         })
         self.assertEqual([(r["record"]["internal_id"], r["open"]) for r in rows], [("m1", True), ("m2", False)])
 
-    def test_read_mail_outside_inbox_is_not_open(self):
-        actions, rows = plan([record("m1", "billing@example.com", "2026-10-01", mailbox="Archive", seen=True),
-                              record("m2", "billing@example.com", "2026-10-01", mailbox="Archive", seen=False)])
+    def test_read_mail_is_not_open_even_in_inbox(self):
+        actions, _ = plan([record("m1", "billing@example.com", "2026-10-01", seen=True),
+                           record("m2", "billing@example.com", "2026-10-01", mailbox="Archive")])
         self.assertEqual(changes(actions), {
-            ("add_label", "Archive", "Bill"): ["m1", "m2"],
+            ("add_label", "INBOX", "Bill"): ["m1"],
+            ("add_label", "Archive", "Bill"): ["m2"],
             ("add_label", "Archive", "Action"): ["m2"],
-            ("flag", "Archive", "\\Flagged"): ["m2"],
+            ("flag", "Archive", FLAGGED): ["m2"],
         })
 
-    def test_no_open_label_or_star_without_dmarc_pass_or_with_spam_verdict(self):
+    def test_no_open_label_or_star_without_dmarc_pass_or_with_spam_verdict_or_phishing_score(self):
         actions, rows = plan([record("m1", "billing@example.com", "2026-10-01", dmarc="fail"),
                               record("m2", "billing@example.com", "2026-10-01", dmarc=None),
                               record("m3", "billing@example.com", "2026-10-01", spam_action="spam"),
-                              record("m4", "billing@example.com", "2026-10-01", spam_action="dunno")])
-        self.assertEqual(changes(actions), {("add_label", "INBOX", "Bill"): ["m1", "m2", "m3", "m4"],
+                              record("m4", "billing@example.com", "2026-10-01", spam_action="dunno"),
+                              record("m5", "billing@example.com", "2026-10-01", spam_score=101)])
+        self.assertEqual(changes(actions), {("add_label", "INBOX", "Bill"): ["m1", "m2", "m3", "m4", "m5"],
                                             ("add_label", "INBOX", "Action"): ["m4"],
-                                            ("flag", "INBOX", "\Flagged"): ["m4"]})
-        self.assertEqual([r["trusted"] for r in rows], [False, False, False, True])
+                                            ("flag", "INBOX", FLAGGED): ["m4"]})
+        self.assertEqual([r["trusted"] for r in rows], [False, False, False, True, False])
 
-    def test_surface_moves_open_unread_mail_back_to_inbox_last(self):
-        records = [record("m1", "teacher@school.example", "2026-10-01", mailbox="Folders/School", seen=False,
-                          dmarc=None),
+    def test_surface_moves_open_mail_back_to_inbox_last_but_never_from_archive_or_on_dmarc_failure(self):
+        records = [record("m1", "teacher@school.example", "2026-10-01", mailbox="Folders/School", dmarc="none"),
                    record("m2", "teacher@school.example", "2026-10-01", mailbox="Folders/School", seen=True),
-                   record("m3", "teacher@school.example", "2026-03-01", mailbox="Folders/School", seen=False),
-                   record("m4", "teacher@school.example", "2026-10-01", mailbox="Folders/School", seen=False,
-                          spam_action="spam")]
+                   record("m3", "teacher@school.example", "2026-03-01", mailbox="Folders/School"),
+                   record("m4", "teacher@school.example", "2026-10-01", mailbox="Folders/School", spam_action="spam"),
+                   record("m5", "teacher@school.example", "2026-10-01", mailbox="Folders/School", dmarc="fail"),
+                   record("m6", "teacher@school.example", "2026-10-01", mailbox="Archive")]
         actions, _ = plan(records)
         self.assertNotIn("move_messages", {a["type"] for a in actions})
         actions, _ = plan(records, surface=True)
+        self.assertEqual([a for a in actions if a["type"] == "move_messages"],
+                         [actions[-1]])
         self.assertEqual(changes(actions)[("move_messages", "Folders/School", "INBOX")], ["m1"])
-        self.assertEqual(actions[-1]["type"], "move_messages")
-        self.assertEqual(changes(actions)[("add_label", "Folders/School", "Kids")], ["m1", "m2", "m3", "m4"])
+        self.assertEqual(changes(actions)[("add_label", "Folders/School", "Kids")], ["m1", "m2", "m3", "m4", "m5"])
 
     def test_folder_only_rule_shadows_a_later_label_rule(self):
         actions, rows = plan([record("m1", "robot@example.com", "2026-10-01"),
@@ -149,6 +154,10 @@ class RetroPlanTest(unittest.TestCase):
             {"plan_id": "t-retro", "created": "2026-10-28T00:00:00", "snapshot": "x", "actions": actions})
         self.assertEqual(problems, [])
 
+    def test_label_existing_in_another_case_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "different case"):
+            mail_rules.missing_targets([{"name": "r", "from": ["a@b.c"], "labels": ["kids"]}], MAILBOXES)
+
     def test_label_named_like_a_top_level_folder_is_refused(self):
         with self.assertRaisesRegex(ValueError, "share a name"):
             mail_rules.missing_targets([{"name": "r", "from": ["a@b.c"], "labels": ["Work"]}], MAILBOXES)
@@ -169,20 +178,22 @@ class RetroPlanTest(unittest.TestCase):
         problems = mail_apply.Checker(MAILBOXES).check_plan(
             {"plan_id": "t-retro", "created": "2026-10-28T00:00:00", "snapshot": "x", "actions": actions})
         self.assertEqual(problems, [])
-        self.assertEqual(changes(actions)[("flag", "INBOX", "\\Flagged")], ["m1", "m2"])
+        self.assertEqual(changes(actions)[("flag", "INBOX", FLAGGED)], ["m1", "m2"])
 
     def test_summary_lists_every_message_and_why_nothing_happens(self):
         star_only = [{"name": "star", "from": ["vip@example.com"], "labels": ["Action"], "star": True}]
         actions, rows = mail_rules.retro_plan(
             RULES[:1] + star_only, [record("m1", "billing@example.com", "2026-10-01"),
                                     record("m2", "billing@example.com", "2026-03-01"),
-                                    record("m3", "vip@example.com", "2026-03-01")],
+                                    record("m3", "vip@example.com", "2026-03-01"),
+                                    record("m4", "vip@example.com", "2026-10-02", dmarc="none")],
             MAILBOXES, SINCE, OPEN_SINCE, {"Action"})
         text = mail_rules.retro_summary({"plan_id": "t", "snapshot": "s", "actions": actions}, rows, SINCE, OPEN_SINCE)
-        self.assertIn("- messages matched: 3 (1 open)", text)
-        self.assertIn("| 2026-10-01 | read | billing@example.com | Invoice | INBOX | bills | +Action +Bill ★ |", text)
-        self.assertIn("| 2026-03-01 | read | billing@example.com | Invoice | INBOX | bills | +Bill |", text)
-        self.assertIn("- nothing to do, older; its rule only adds open labels or a star: 1", text)
+        self.assertIn("- messages matched: 4 (2 open)", text)
+        self.assertIn("| 2026-10-01 | unread | billing@example.com | Invoice | INBOX | bills | +Action +Bill ★ |", text)
+        self.assertIn("| 2026-03-01 | unread | billing@example.com | Invoice | INBOX | bills | +Bill |", text)
+        self.assertIn("- nothing to do, not open; its rule only adds open labels or a star: 1", text)
+        self.assertIn("- nothing to do, open, but no sender proof (DMARC pass, no spam or phishing score): 1", text)
 
 
 if __name__ == "__main__":
