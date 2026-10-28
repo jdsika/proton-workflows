@@ -593,6 +593,9 @@ class Applier:
                     ok.append((hit[0], m, hit[1]))
                 else:
                     skipped.append((m, hit or reason))
+        # Ascending UIDs: Bridge's COPYUID pairs source and destination UIDs
+        # correctly only for an ascending source set.
+        ok.sort(key=lambda item: item[0])
         return uidvalidity, ok, skipped
 
     def _copyuid(self, source_uids):

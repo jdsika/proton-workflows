@@ -32,3 +32,31 @@ So folders answer *"where does this live?"* (one answer) and labels answer
 7. **Keep it sorted** – generate Proton Sieve filters from the same rules so
    new mail is filed on arrival. Installing filters is a write, so it goes
    through the same gate.
+
+## Rollout order
+
+One plan at a time; each plan is built from a snapshot taken after the
+previous one was applied (and verified, where real mail can verify it).
+
+| # | plan | changes | waits for |
+|--:|---|---|---|
+| 1 | Filter for **new** mail: type labels, `Action` and star for important senders | new mail only | – |
+| 2 | Retro labels and filter revision: `python -m protonflow.mail_rules plan` gives mail already received its type labels; open mail (recent, still in INBOX or unread, DMARC pass) also `Action` and the star; with `--surface`, open unread mail an old filter filed away goes back to INBOX. The regenerated filter is installed right after. | labels, stars, a few moves to INBOX, new mail | fresh snapshot |
+| 3 | Throughput test: move ~1,000 messages and back | nothing lasting | fresh snapshot |
+| 4 | Filter switch-over: create the new folders, regenerate the filter, **disable** the old filters | where new mail lands | 1 verified by real mail |
+| 5 | Re-file history, one plan per source folder; delete folders left empty | moves | 3, 4 |
+| 6 | Clean-up: delete the old filters, retire mirror labels | deletions | 4 running 1–2 weeks; 5 |
+| 7 | Expected-documents report | nothing (read-only) | 5 |
+
+Why this order:
+
+- **Filters before moves.** Filters name folders by path. Renaming or
+  emptying a folder an enabled filter still names misroutes new mail without
+  any error. So: create the new folder, regenerate the filter, disable the old
+  one, then move the mail and delete the empty folder.
+- **Disable before delete.** Old filters stay disabled for one to two weeks;
+  re-enabling one is the instant undo.
+- **Labels last.** Until the history sits in its new folders, the mirror
+  labels are the only way to find it.
+- A label cannot share its name with a **top-level** folder (the server
+  refuses); nested folders may. Retire such a label before creating the folder.

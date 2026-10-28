@@ -22,9 +22,15 @@ import time
 from . import bridge, config
 
 # X-Pm-Internal-Id is Bridge's stable per-message id (UIDs change on move).
-FIELDS = "MESSAGE-ID X-PM-INTERNAL-ID FROM TO CC SUBJECT DATE LIST-ID LIST-UNSUBSCRIBE"
+# Authentication-Results and X-Pm-Spam* carry Proton's verdict on the sender.
+FIELDS = ("MESSAGE-ID X-PM-INTERNAL-ID FROM TO CC SUBJECT DATE LIST-ID LIST-UNSUBSCRIBE "
+          "AUTHENTICATION-RESULTS X-PM-SPAMSCORE X-PM-SPAM-ACTION")
+# Proton's receiving servers write their results under this authserv-id.
+PROTON_AUTHSERV = "mail.protonmail.ch"
 _UID_RE = re.compile(rb"UID (\d+)")
 _FLAGS_RE = re.compile(rb"FLAGS \(([^)]*)\)")
+_INTERNALDATE_RE = re.compile(rb'INTERNALDATE "([^"]+)"')
+_DMARC_RE = re.compile(r"\bdmarc=(\w+)")
 
 
 def _text(value):
@@ -49,6 +55,41 @@ def _date(value):
         return None
 
 
+def _received(meta):
+    """INTERNALDATE (arrival at Proton) as ISO UTC, or None."""
+    found = _INTERNALDATE_RE.search(meta)
+    if not found:
+        return None
+    try:
+        parsed = dt.datetime.strptime(found.group(1).decode(), "%d-%b-%Y %H:%M:%S %z")
+    except ValueError:
+        return None
+    return parsed.astimezone(dt.timezone.utc).isoformat()
+
+
+def dmarc_result(msg):
+    """Proton's DMARC verdict: "pass" only if every result Proton wrote says pass.
+
+    Anyone can put an Authentication-Results header into a message, even one
+    naming Proton's server, so a single "fail" or "none" anywhere wins.
+    """
+    results = []
+    for value in msg.get_all("Authentication-Results") or []:
+        value = " ".join(str(value).split())
+        if value.lower().startswith(PROTON_AUTHSERV + ";"):
+            results += _DMARC_RE.findall(value.lower())
+    if not results:
+        return None
+    return "pass" if all(r == "pass" for r in results) else next(r for r in results if r != "pass")
+
+
+def _int(value):
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+
+
 def parse_headers(raw):
     msg = email.message_from_bytes(raw)
     from_name, from_addr = email.utils.parseaddr(msg.get("From", ""))
@@ -63,6 +104,9 @@ def parse_headers(raw):
         "date": _date(msg.get("Date")),
         "list_id": _text(msg.get("List-ID")),
         "bulk": bool(msg.get("List-Unsubscribe") or msg.get("List-ID")),
+        "dmarc": dmarc_result(msg),
+        "spam_score": _int(msg.get("X-Pm-Spamscore")),
+        "spam_action": (msg.get("X-Pm-Spam-Action") or "").strip().lower() or None,
     }
 
 
@@ -72,13 +116,13 @@ def fetch_mailbox(conn, box, batch):
     box["uidvalidity"] = uidvalidity
     for start in range(1, total + 1, batch):
         end = min(start + batch - 1, total)
-        typ, data = conn.fetch(f"{start}:{end}", f"(UID FLAGS BODY.PEEK[HEADER.FIELDS ({FIELDS})])")
+        typ, data = conn.fetch(f"{start}:{end}", f"(UID FLAGS INTERNALDATE BODY.PEEK[HEADER.FIELDS ({FIELDS})])")
         if typ != "OK":
             raise RuntimeError(f"FETCH {box['name']!r} {start}:{end} failed: {data}")
         for i, part in enumerate(data):
             if not isinstance(part, tuple):
                 continue
-            # FLAGS may arrive before or after the header literal.
+            # FLAGS and INTERNALDATE may arrive before or after the header literal.
             trailer = data[i + 1] if i + 1 < len(data) and isinstance(data[i + 1], bytes) else b""
             meta = part[0] + b" " + trailer
             uid = _UID_RE.search(meta)
@@ -89,6 +133,7 @@ def fetch_mailbox(conn, box, batch):
                 "kind": bridge.kind(box["name"]),
                 "uid": int(uid.group(1)) if uid else None,
                 "uidvalidity": uidvalidity,
+                "received": _received(meta),
                 "seen": bool(flags and b"\\Seen" in flags.group(1)),
             })
             yield record

@@ -2,15 +2,29 @@
 
 Rules live in <profile dir>/mail-rules.toml (personal, git-ignored). Conditions
 in a rule must all hold; a list matches if any entry does. The first matching
-rule wins, mirroring the `stop` in the generated script.
+rule wins, mirroring the `return` in the generated script.
 
     python -m protonflow.mail_rules test [--since YYYY-MM-DD]
     python -m protonflow.mail_rules sieve
+    python -m protonflow.mail_rules plan [--since YYYY-MM-DD] [--open-since YYYY-MM-DD]
+
+`plan` writes a write-gate plan (see docs/write-gate.md) that gives mail
+already received the labels and stars the rules would give it today. Mail that
+arrived from --since on gets its rule's type labels. Mail that is still *open*
+(arrived from --open-since on, and still in INBOX or unread) also gets the open
+labels (--open-label, default `Action`) and the star, but only when Proton
+recorded a DMARC pass and did not class it as spam. With --surface, open
+unread mail whose rule keeps it in INBOX is moved back to INBOX from the folder
+an older filter put it in; no other mail is moved (folders are re-filed by
+their own plans). With --create-missing, labels and folders the rules name but
+the mailbox lacks are created first. Mail from your own addresses (senders
+seen in Sent, plus --own-address) is skipped, as the filter does.
 
 Rule keys:
   name             label for reports and the Sieve comment (required)
   from             sender addresses; "@example.com" also matches subdomains
-  sender_name_not  sender display name contains none of these, e.g. "[bot]"
+  from_not         sender addresses that never match, same syntax as `from`
+  sender_name_not  From header (name or address) contains none of these, e.g. "[bot]"
   subject          subject contains any of these (case-insensitive)
   subject_not      subject contains none of these
   recipient        To/Cc address matches any of these globs (* and ?)
@@ -31,12 +45,13 @@ import fnmatch
 import hashlib
 import json
 import pathlib
+import re
 import sys
 import tomllib
 
-from . import config
+from . import bridge, config
 
-CONDITIONS = ("from", "sender_name_not", "subject", "subject_not", "recipient", "bulk")
+CONDITIONS = ("from", "from_not", "sender_name_not", "subject", "subject_not", "recipient", "bulk")
 ACTIONS = ("labels", "folder", "star")
 INCOMING_KINDS = ("system", "folder")
 NOT_INCOMING = ("Sent", "Drafts")
@@ -96,8 +111,11 @@ def matches(rule, msg):
     subject = (msg["subject"] or "").casefold()
     if "from" in rule and not any(_sender_matches(sender, e.lower()) for e in rule["from"]):
         return False
-    sender_name = (msg.get("from_name") or "").casefold()
-    if "sender_name_not" in rule and any(s.casefold() in sender_name for s in rule["sender_name_not"]):
+    if "from_not" in rule and any(_sender_matches(sender, e.lower()) for e in rule["from_not"]):
+        return False
+    # Sieve's `header :contains "From"` sees the display name and the address.
+    from_header = f"{msg.get('from_name') or ''} <{sender}>".casefold()
+    if "sender_name_not" in rule and any(s.casefold() in from_header for s in rule["sender_name_not"]):
         return False
     if "subject" in rule and not any(s.casefold() in subject for s in rule["subject"]):
         return False
@@ -105,7 +123,9 @@ def matches(rule, msg):
         return False
     if "recipient" in rule:
         recipients = msg["to"] + msg["cc"]
-        if not any(fnmatch.fnmatchcase(a, p.lower()) for a in recipients for p in rule["recipient"]):
+        # Sieve :matches knows only * and ?, so "[" is literal there too.
+        patterns = [p.lower().replace("[", "[[]") for p in rule["recipient"]]
+        if not any(fnmatch.fnmatchcase(a, p) for a in recipients for p in patterns):
             return False
     if "bulk" in rule and msg["bulk"] != rule["bulk"]:
         return False
@@ -141,6 +161,8 @@ def _tests(rule):
     tests = []
     if "from" in rule:
         tests.append(f'address :all {cmp} :matches "From" {_qlist(_sender_keys(rule["from"]))}')
+    if "from_not" in rule:
+        tests.append(f'not address :all {cmp} :matches "From" {_qlist(_sender_keys(rule["from_not"]))}')
     if "sender_name_not" in rule:
         tests.append(f'not header {cmp} :contains "From" {_qlist(rule["sender_name_not"])}')
     if "subject" in rule:
@@ -180,13 +202,179 @@ def to_sieve(rules, source_hash):
     return "\n".join(out)
 
 
+# --- Retro plan (labels and stars for mail already received) ------------------
+
+SYSTEM_TARGETS = ("inbox", "archive")
+SPAM_VERDICTS = ("spam", "phishing")
+
+
+def own_addresses(records, minimum=2):
+    """Sender addresses seen at least `minimum` times in Sent: mail from them is your own."""
+    counts = collections.Counter(r["from_addr"] for r in records if r["mailbox"] == "Sent" and r.get("from_addr"))
+    return {addr for addr, n in counts.items() if n >= minimum}
+
+
+def missing_targets(rules, mailboxes):
+    """(labels, folder paths) the rules name but the mailbox lacks; folders parents first."""
+    labels = sorted({l for rule in rules for l in rule.get("labels", []) if "Labels/" + l not in mailboxes})
+    folders = []
+    for rule in rules:
+        folder = rule.get("folder")
+        if not folder or folder.lower() in SYSTEM_TARGETS:
+            continue
+        parts = folder.split("/")
+        for i in range(1, len(parts) + 1):
+            path = "/".join(parts[:i])
+            if "Folders/" + path not in mailboxes and path not in folders:
+                folders.append(path)
+    # Proton refuses a label named like a top-level folder (and vice versa).
+    top = {n.split("/")[1].casefold() for n in mailboxes if n.startswith("Folders/")} | {
+        p.casefold() for p in folders if "/" not in p}
+    names = {n.removeprefix("Labels/").casefold() for n in mailboxes if n.startswith("Labels/")} | {
+        l.casefold() for l in labels}
+    clash = sorted(top & names)
+    if clash:
+        raise ValueError(f"a label and a top-level folder would share a name: {clash}")
+    return labels, folders
+
+
+def retro_plan(rules, records, mailboxes, since, open_since, open_labels, own=(), create=False, surface=False):
+    """Return (actions, rows) for mail already received.
+
+    `records` are all snapshot records (label and Starred records tell which
+    labels and stars a message already has), `mailboxes` the snapshot's
+    mailbox names, `since` and `open_since` ISO dates compared with the arrival
+    time. Only rules with labels or a star count. A message gets the open
+    labels and the star only while it is open (arrived from `open_since` on and
+    still in INBOX or unread) and trusted (Proton recorded dmarc=pass and no
+    spam verdict). With `surface`, open unread mail whose rule keeps it in
+    INBOX is moved there. Mail in protected mailboxes or from `own` addresses
+    is left alone.
+    """
+    has_label = collections.defaultdict(set)
+    starred = set()
+    for r in records:
+        if r["kind"] == "label" and r.get("internal_id"):
+            has_label[r["internal_id"]].add(r["mailbox"].removeprefix("Labels/"))
+        elif r["mailbox"] == "Starred" and r.get("internal_id"):
+            starred.add(r["internal_id"])
+
+    rows, seen = [], set()
+    labels = collections.defaultdict(list)   # (mailbox, label) -> messages
+    stars = collections.defaultdict(list)    # mailbox -> messages
+    moves = collections.defaultdict(list)    # mailbox -> messages
+    for r in records:
+        if r["kind"] not in INCOMING_KINDS or r["mailbox"] in NOT_INCOMING or r["mailbox"] in bridge.PROTECTED_MAILBOXES:
+            continue
+        if not {"received", "dmarc", "spam_action"} <= set(r):
+            raise ValueError("snapshot records lack arrival time and DMARC result: retake the snapshot")
+        arrived = r["received"] or r["date"] or ""
+        if arrived < since:
+            continue
+        rule = first_match(rules, r)
+        if not rule or not (rule.get("labels") or rule.get("star")):
+            continue
+        if not (r.get("internal_id") and r.get("uidvalidity") and r.get("uid")):
+            raise ValueError("snapshot records lack internal_id/uidvalidity: retake the snapshot")
+        if r["internal_id"] in seen:
+            continue
+        seen.add(r["internal_id"])
+        row = {"record": r, "rule": rule["name"], "arrived": arrived, "add": [], "star": False, "move": False}
+        rows.append(row)
+        if (r["from_addr"] or "") in own:
+            row["skip"] = "own address"
+            continue
+        # "dunno" is Proton's value for internal and imported mail, not a verdict.
+        spam = r["spam_action"] in SPAM_VERDICTS
+        row["trusted"] = trusted = r["dmarc"] == "pass" and not spam
+        row["open"] = is_open = arrived >= open_since and (r["mailbox"] == "INBOX" or not r["seen"])
+        give_open = is_open and trusted
+        row["add"] = [l for l in rule.get("labels", [])
+                      if (give_open or l not in open_labels) and l not in has_label[r["internal_id"]]]
+        row["star"] = bool(rule.get("star")) and give_open and r["internal_id"] not in starred
+        row["move"] = (surface and is_open and not r["seen"] and not spam and r["mailbox"] != "INBOX"
+                       and (rule.get("folder") or "").lower() == "inbox")
+        if not (row["add"] or row["star"] or row["move"]):
+            older_only = not is_open and not [l for l in rule.get("labels", []) if l not in open_labels]
+            row["skip"] = "older; its rule only adds open labels or a star" if older_only else "already labelled"
+        message = {"uid": r["uid"], "uidvalidity": r["uidvalidity"], "internal_id": r["internal_id"],
+                   "message_id": r["message_id"], "rule": rule["name"]}
+        for label in row["add"]:
+            labels[(r["mailbox"], label)].append(message)
+        if row["star"]:
+            stars[r["mailbox"]].append(message)
+        if row["move"]:
+            moves[r["mailbox"]].append(message)
+
+    new_labels, new_folders = missing_targets(rules, mailboxes)
+    if (new_labels or new_folders) and not create:
+        raise ValueError(f"missing in the mailbox: labels {new_labels}, folders {new_folders} "
+                         "(create them first, or pass --create-missing)")
+
+    def by_uid(messages):
+        return sorted(messages, key=lambda m: m["uid"])
+
+    actions = [{"type": "create_folder", "path": path} for path in new_folders]
+    actions += [{"type": "create_label", "name": name} for name in new_labels]
+    actions += [{"type": "add_label", "mailbox": mailbox, "label": label, "messages": by_uid(msgs)}
+                for (mailbox, label), msgs in sorted(labels.items())]
+    actions += [{"type": "flag", "mailbox": mailbox, "flag": "\\Flagged", "set": True, "messages": by_uid(msgs)}
+                for mailbox, msgs in sorted(stars.items())]
+    # Moves last: labels and stars are set while the planned UIDs still hold.
+    actions += [{"type": "move_messages", "from_mailbox": mailbox, "to_mailbox": "INBOX", "messages": by_uid(msgs)}
+                for mailbox, msgs in sorted(moves.items())]
+    return actions, rows
+
+
+def retro_summary(plan, rows, since, open_since):
+    """Markdown summary of a retro plan for review: counts, then every matched message."""
+    def line(row):
+        r = row["record"]
+        changes = " ".join([*(f"+{l}" for l in row["add"]), *(["★"] if row["star"] else []),
+                            *(["→ INBOX"] if row["move"] else [])]) or f"– ({row.get('skip', '')})"
+        state = "unread" if not r["seen"] else "read"
+        if not row.get("trusted", True):
+            state += ", no DMARC pass" if r["dmarc"] != "pass" else ", spam verdict"
+        return (f"| {row['arrived'][:10]} | {state} | {r['from_addr']} | {(r['subject'] or '')[:60]} "
+                f"| {_short(r['mailbox'])} | {row['rule'][:40]} | {changes} |")
+
+    newest_first = sorted(rows, key=lambda row: row["arrived"], reverse=True)
+    open_rows = [row for row in newest_first if row.get("open")]
+    older = [row for row in newest_first if not row.get("open")]
+    added = collections.Counter(l for row in rows for l in row["add"])
+    skips = collections.Counter(row["skip"] for row in rows if row.get("skip"))
+    creates = [f"{a['type']} {a.get('path') or a.get('name')}" for a in plan["actions"] if a["type"].startswith("create")]
+    table = ["| arrived | state | from | subject | folder | rule | changes |", "|---|---|---|---|---|---|---|"]
+    out = [f"# Plan {plan['plan_id']}: labels, stars and INBOX for mail already received", "",
+           f"Snapshot `{plan['snapshot']}`. Mail that arrived since {since}. Open = arrived since {open_since} and "
+           "still in INBOX or unread; open labels and the star only with a DMARC pass and no spam verdict.", "",
+           f"- messages matched: {len(rows)} ({len(open_rows)} open)",
+           "- create: " + (", ".join(creates) or "nothing"),
+           "- labels to add: " + (", ".join(f"{l} {n}" for l, n in added.most_common()) or "none"),
+           f"- stars to set: {sum(row['star'] for row in rows)}",
+           f"- moved back to INBOX: {sum(row['move'] for row in rows)}",
+           *(f"- nothing to do, {why}: {n}" for why, n in skips.most_common()), "",
+           "| rule | matches |", "|---|--:|",
+           *(f"| {name} | {n} |" for name, n in collections.Counter(row["rule"] for row in rows).most_common()), "",
+           "## Actions", "", "```",
+           *(f"{a['type']:<14} {a.get('mailbox') or a.get('from_mailbox') or '':<35} "
+             f"{a.get('label') or a.get('flag') or a.get('to_mailbox') or a.get('path') or a.get('name')}"
+             f"  {len(a.get('messages') or [])}" for a in plan["actions"]), "```", "",
+           "## Open", "", *table, *map(line, open_rows), "",
+           "## Older (type labels only; name any that are still open)", "", *table, *map(line, older), ""]
+    return "\n".join(out)
+
+
 # --- Commands -----------------------------------------------------------------
 
-def _load_snapshot(snapshot):
+def _load_records(snapshot):
     with open(snapshot / "headers.jsonl", encoding="utf-8") as fh:
-        records = [json.loads(line) for line in fh]
+        return [json.loads(line) for line in fh]
+
+
+def _load_snapshot(snapshot):
     seen, unique = set(), []
-    for r in records:
+    for r in _load_records(snapshot):
         if r["kind"] not in INCOMING_KINDS or r["mailbox"] in NOT_INCOMING:
             continue
         # A message can sit in two folders (e.g. sent to self); count it once.
@@ -255,22 +443,68 @@ def report(rules, settings, messages, since):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=["test", "sieve"])
+    parser.add_argument("command", choices=["test", "sieve", "plan"])
     parser.add_argument("--rules", type=pathlib.Path, default=rules_path())
     parser.add_argument("--snapshot", type=pathlib.Path, help="snapshot dir (default: latest)")
     parser.add_argument("--since", default=(dt.date.today() - dt.timedelta(days=365)).isoformat())
+    parser.add_argument("--open-since", default=(dt.date.today() - dt.timedelta(days=90)).isoformat(),
+                        help="plan: mail from this date on also gets the open labels and the star")
+    parser.add_argument("--open-label", action="append", help="plan: label meaning 'still open' (default: Action)")
+    parser.add_argument("--own-address", action="append", default=[],
+                        help="plan: your own address (senders seen at least twice in Sent count too)")
+    parser.add_argument("--create-missing", action="store_true",
+                        help="plan: create the labels and folders the rules name but the mailbox lacks")
+    parser.add_argument("--surface", action="store_true",
+                        help="plan: move open unread mail whose rule keeps it in INBOX back to INBOX")
+    parser.add_argument("--plan-id", help="plan: id and directory name under data/plans")
     args = parser.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
+
+    try:
+        since = dt.date.fromisoformat(args.since).isoformat()
+        open_since = dt.date.fromisoformat(args.open_since).isoformat()
+    except ValueError as exc:
+        parser.error(f"dates must be YYYY-MM-DD: {exc}")
+    if open_since < since:
+        parser.error("--open-since must not be earlier than --since")
+    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    plan_id = args.plan_id or f"{stamp[:8]}-retro-labels"
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}", plan_id):
+        parser.error("--plan-id may only contain letters, digits, '.', '_' and '-'")
 
     source = args.rules.read_bytes()
     source_hash = hashlib.sha256(source).hexdigest()
     rules, settings = load_rules(args.rules)
-    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    if args.command != "sieve":
+        snapshot = args.snapshot or max((config.DATA_DIR / "snapshots").iterdir())
 
     if args.command == "test":
-        snapshot = args.snapshot or max((config.DATA_DIR / "snapshots").iterdir())
-        text = report(rules, settings, _load_snapshot(snapshot), args.since)
+        text = report(rules, settings, _load_snapshot(snapshot), since)
         out = config.DATA_DIR / "reports" / f"rules-{stamp}.md"
+    elif args.command == "plan":
+        out = config.DATA_DIR / "plans" / plan_id / "plan.json"
+        if out.exists():
+            parser.error(f"{out} exists: a plan is never overwritten, choose another --plan-id")
+        mailboxes = {b["name"] for b in json.loads((snapshot / "mailboxes.json").read_text(encoding="utf-8"))}
+        records = _load_records(snapshot)
+        own = own_addresses(records) | {a.lower() for a in args.own_address}
+        open_labels = sorted(set(args.open_label or ["Action"]))
+        actions, rows = retro_plan(rules, records, mailboxes, since, open_since, set(open_labels), own=own,
+                                   create=args.create_missing, surface=args.surface)
+        try:
+            snapshot_ref = snapshot.resolve().relative_to(config.REPO_ROOT).as_posix()
+        except ValueError:
+            snapshot_ref = str(snapshot.resolve())
+        plan = {"plan_id": plan_id, "created": dt.datetime.now().isoformat(timespec="seconds"),
+                "snapshot": snapshot_ref,
+                "source": {"rules_sha256": source_hash, "since": since, "open_since": open_since,
+                           "open_labels": open_labels, "own_addresses": len(own),
+                           "create_missing": args.create_missing, "surface": args.surface},
+                "actions": actions}
+        out.parent.mkdir(parents=True, exist_ok=True)
+        (out.parent / "summary.md").write_text(retro_summary(plan, rows, since, open_since),
+                                               encoding="utf-8", newline="\n")
+        text = json.dumps(plan, ensure_ascii=False, indent=1) + "\n"
     else:
         text = to_sieve(rules, source_hash)
         out = config.DATA_DIR / "sieve" / f"filters-{stamp}.sieve"

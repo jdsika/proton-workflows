@@ -344,6 +344,37 @@ class UndoTests(ApplyTestCase):
         self.assertEqual(code, 0, out)
         return self.read_lines(self.journals("*-undo-*.jsonl")[0])
 
+    def test_label_and_star_in_folder_with_space(self):
+        self.server.add_box("Folders/My Bank")
+        uid = self.server.add_message("Folders/My Bank", "D")
+        box = self.server.boxes["Folders/My Bank"]
+        boxes = json.loads((self.snapshot / "mailboxes.json").read_text(encoding="utf-8"))
+        boxes.append({"raw": "Folders/My Bank", "name": "Folders/My Bank", "flags": [], "selectable": True})
+        (self.snapshot / "mailboxes.json").write_text(json.dumps(boxes), encoding="utf-8")
+        target = message(self.server, "Folders/My Bank", uid)
+        self.apply_and_undo([
+            {"type": "add_label", "mailbox": "Folders/My Bank", "label": "Todo", "messages": [target]},
+            {"type": "flag", "mailbox": "Folders/My Bank", "flag": "\\Flagged", "set": True, "messages": [target]},
+        ])
+        self.assertTrue(any(b'UID COPY 1 "Labels/Todo"' in line for line in self.server.sent))
+        self.assertTrue(any(b'SELECT "Folders/My Bank"' in line for line in self.server.sent))
+        self.assertEqual(self.server.ids("Labels/Todo"), [])
+        self.assertEqual(box["messages"][uid]["flags"], set())
+
+    def test_unsorted_plan_records_true_destination_uids(self):
+        # Bridge pairs COPYUID sets correctly only for ascending source UIDs.
+        self.server.bridge_pairing = True
+        self.server.boxes["Labels/Todo"]["next_uid"] = 10
+        unsorted = [message(self.server, "INBOX", uid) for uid in (3, 1, 2)]
+        plan = self.write_plan([{"type": "add_label", "mailbox": "INBOX", "label": "Todo", "messages": unsorted}])
+        self.approve(plan)
+        code, _ = self.run_cli("apply", plan)
+        self.assertEqual(code, 0)
+        self.assertTrue(any(b'UID COPY 1,2,3 "Labels/Todo"' in line for line in self.server.sent))
+        done = [l for l in self.read_lines(self.journals()[0]) if l.get("status") == "done"][0]
+        labelled = {m["internal_id"]: uid for uid, m in self.server.boxes["Labels/Todo"]["messages"].items()}
+        self.assertEqual({m["internal_id"]: m["dest_uid"] for m in done["messages"]}, labelled)
+
     def test_undo_refused_without_approval(self):
         plan = self.write_plan([{"type": "create_label", "name": "Later"}])
         self.approve(plan)

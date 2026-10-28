@@ -63,6 +63,9 @@ class FakeServer:
         self.fail = {}          # verb -> tagged failure text, e.g. {"UID MOVE": "NO cannot"}
         self.budget = {}        # verb -> how many more calls succeed before "NO budget exhausted"
         self.copyuid = True     # emit COPYUID responses
+        # Like Bridge: copy in ascending UID order, but report the source set
+        # in the order given, paired with ascending destination UIDs.
+        self.bridge_pairing = False
         self._next_validity = 100
         self._out = bytearray()
 
@@ -275,16 +278,18 @@ class FakeServer:
         if dest not in self.boxes:
             return [], "NO [TRYCREATE] no such mailbox"
         src, dst = self._box(), self.boxes[dest]
-        src_uids, dst_uids, lines = [], [], []
-        for uid in expand(uidset):
+        order = expand(uidset)
+        mapping, lines = {}, []
+        for uid in sorted(order) if self.bridge_pairing else order:
             m = src["messages"].get(uid)
             if not m:
                 continue
             new = dst["next_uid"]
             dst["next_uid"] += 1
             dst["messages"][new] = {**m, "flags": set(m["flags"])}
-            src_uids.append(uid)
-            dst_uids.append(new)
+            mapping[uid] = new
+        src_uids = [uid for uid in order if uid in mapping]
+        dst_uids = sorted(mapping.values()) if self.bridge_pairing else [mapping[uid] for uid in src_uids]
         copyuid = f"[COPYUID {dst['uidvalidity']} {','.join(map(str, src_uids))} {','.join(map(str, dst_uids))}]"
         if move:
             if self.copyuid:
