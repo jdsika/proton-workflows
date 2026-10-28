@@ -1,0 +1,16 @@
+# Personal settings and data: never commit. The repo is shared between people;
+# everything person-specific lives in .env, the profile dir and Proton Pass.
+.env
+profile/
+data/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
