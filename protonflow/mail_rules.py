@@ -424,7 +424,7 @@ def _home(rule):
     return folder if folder and folder.lower() not in SYSTEM_TARGETS else ""
 
 
-def refile_plan(rules, records, mailboxes, sources, open_since, own=()):
+def refile_plan(rules, records, mailboxes, sources, open_since, own=(), keep_since=None):
     """Return (actions, rows): moves that file the mail in `sources` where the rules put it.
 
     Nothing is created; every target must exist. Rules are applied first-match
@@ -432,8 +432,10 @@ def refile_plan(rules, records, mailboxes, sources, open_since, own=()):
     emptied into INBOX (Archive means done). Handled mail of an INBOX rule goes
     to its `history_folder`, else where the first matching home rule would file
     it (so a thread stays together), else to Archive. A star keeps mail open
-    only in INBOX; mail from elsewhere returns to INBOX only when unread, recent
-    and neither a DMARC failure nor spam.
+    only in INBOX, and so does personal (non-bulk) INBOX mail that arrived from
+    `keep_since` on, read or not: a conversation of this week is not done just
+    because it was read. Mail from elsewhere returns to INBOX only when
+    personal, unread, recent and neither a DMARC failure nor spam.
     """
     starred = {r["internal_id"] for r in records if r["mailbox"] == "Starred" and r.get("internal_id")}
     home_rules = [rule for rule in rules if _home(rule)]
@@ -449,19 +451,22 @@ def refile_plan(rules, records, mailboxes, sources, open_since, own=()):
         seen.add(r["internal_id"])
         rule = None if (r["from_addr"] or "") in own else first_match(rules, r)
         is_starred = r["internal_id"] in starred
-        recent_unread = not r["seen"] and (r["received"] or r["date"] or "") >= open_since
+        arrived = r["received"] or r["date"] or ""
+        recent_unread = not r["seen"] and arrived >= open_since
         if r["mailbox"] != "INBOX":
-            # Nothing comes back into INBOX on a forged or spam-scored sender.
-            recent_unread = (recent_unread and r.get("dmarc") != "fail" and r.get("spam_action") not in SPAM_VERDICTS
+            # Only personal mail comes back into INBOX, and never on a forged or spam-scored sender.
+            recent_unread = (recent_unread and not r["bulk"] and r.get("dmarc") != "fail"
+                             and r.get("spam_action") not in SPAM_VERDICTS
                              and (r.get("spam_score") or 0) < PHISHING_SCORE)
-        is_open = (is_starred and r["mailbox"] == "INBOX") or recent_unread
+        kept_recent = bool(keep_since) and r["mailbox"] == "INBOX" and not r["bulk"] and arrived >= keep_since
+        is_open = (is_starred and r["mailbox"] == "INBOX") or recent_unread or kept_recent
         later_home = first_match(home_rules, r) if rule and not _home(rule) else None
         if _home(rule):
             target, why = mailbox_of(_home(rule)), "home folder"
         elif rule and (rule.get("folder") or "").lower() == "archive":
             target, why = "Archive", "rule files to Archive"
         elif is_open:
-            target, why = "INBOX", "open"
+            target, why = "INBOX", "open" if (recent_unread or is_starred) else "recent personal mail, kept"
         elif rule and rule.get("history_folder"):
             target, why = mailbox_of(rule["history_folder"]), "handled, history folder"
         elif later_home:
@@ -611,6 +616,8 @@ def main():
                         help="plan: move open unread mail whose rule keeps it in INBOX back to INBOX")
     parser.add_argument("--extra-label", action="append", default=[],
                         help="plan: also create this label if missing (one no rule sets, e.g. Waiting)")
+    parser.add_argument("--keep-since", default=(dt.date.today() - dt.timedelta(days=30)).isoformat(),
+                        help="refile: personal INBOX mail that arrived from this date on stays, read or not")
     parser.add_argument("--source", action="append", default=[],
                         help="refile: mailbox to re-file, e.g. INBOX or Folders/Gmail (repeatable)")
     parser.add_argument("--plan-id", help="plan/refile: id and directory name under data/plans")
@@ -654,7 +661,12 @@ def main():
         unknown = sorted(set(args.source) - mailboxes)
         if not args.source or unknown:
             parser.error(f"--source must name mailboxes of the snapshot (unknown: {unknown})")
-        actions, rows = refile_plan(rules, records, mailboxes, set(args.source), open_since, own=own)
+        try:
+            keep_since = dt.date.fromisoformat(args.keep_since).isoformat()
+        except ValueError as exc:
+            parser.error(f"--keep-since must be YYYY-MM-DD: {exc}")
+        actions, rows = refile_plan(rules, records, mailboxes, set(args.source), open_since, own=own,
+                                    keep_since=keep_since)
         plan = {"plan_id": plan_id, "created": dt.datetime.now().isoformat(timespec="seconds"),
                 "snapshot": snapshot_ref,
                 "source": {"rules_sha256": source_hash, "open_since": open_since, "sources": sorted(args.source),

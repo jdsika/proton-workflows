@@ -283,6 +283,25 @@ class RefilePlanTest(unittest.TestCase):
         self.assertEqual({i: t for i, (t, _) in targets(rows).items()},
                          {"m1": "Archive", "m2": "Archive", "m3": "Archive", "m4": "INBOX"})
 
+    def test_recent_personal_inbox_mail_stays_even_when_read(self):
+        records = [record("m1", "friend@example.net", "2026-10-20", seen=True),
+                   record("m2", "news@example.net", "2026-10-20", seen=True),
+                   record("m3", "friend@example.net", "2026-09-20", seen=True),
+                   record("m4", "robot@example.com", "2026-10-20", seen=True)]
+        records[1]["bulk"] = True
+        _, rows = mail_rules.refile_plan(REFILE_RULES, records, MAILBOXES, {"INBOX"}, OPEN_SINCE,
+                                         keep_since="2026-10-01")
+        self.assertEqual(targets(rows), {"m1": ("INBOX", "recent personal mail, kept"),
+                                         "m2": ("Archive", "handled, no rule"), "m3": ("Archive", "handled, no rule"),
+                                         "m4": ("Folders/Work", "home folder")})
+
+    def test_bulk_mail_is_not_surfaced_from_other_folders(self):
+        news = record("m1", "news@example.net", "2026-10-01", mailbox="Folders/Finance")
+        news["bulk"] = True
+        _, rows = refile([news, record("m2", "friend@example.net", "2026-10-01", mailbox="Folders/Finance")],
+                         sources=("Folders/Finance",))
+        self.assertEqual({i: t for i, (t, _) in targets(rows).items()}, {"m1": "Archive", "m2": "INBOX"})
+
     def test_archive_rule_and_chunking(self):
         rules = [{"name": "Home: archive", "from": ["@old.example"], "folder": "archive"}]
         records = [record(f"m{i}", "x@old.example", "2026-10-01") for i in range(1, 6)]
