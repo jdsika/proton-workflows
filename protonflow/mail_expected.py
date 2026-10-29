@@ -10,21 +10,29 @@ The list lives in <profile dir>/expected.toml (personal, git-ignored):
     [[doc]]
     name = "Card statement (Example Bank)"
     from = ["statements@bank.example"]       # same conditions as the mail rules
-    subject = ["Your statement"]
+    subject = ["Your statement"]             # use the document's exact subject
     every = "month"                          # "month" or "year"
     due = 7                                  # month: day of the month; year: "MM-DD"
     grace_days = 3                           # optional, default 3
     since = "2026-01-01"                     # optional: expected from this date on
+    until = "2026-12-31"                     # optional: no longer expected after this date
     subject_date = true                      # optional: the period is the date
                                              # (DD.MM.YYYY) the subject names
 
-A period is MISSING once its due date plus the grace days has passed without a
-matching message, PENDING before that, and arrived otherwise (with date,
-folder, read state and star). Periods before `since`, or without `since`
-before the first matching message ever, are not expected (a document that
-never arrived is missing in every period). Mail in Spam or Trash counts as
-arrived but is called out. Output: <data dir>/reports/expected-<timestamp>.md; exit code 1
-if a period is missing.
+Statuses per period:
+- ARRIVED: a matching message, outside Spam and Trash, arrived in the period
+  (local time; or with `subject_date`, the subject names a date in it);
+- ARRIVED?: matching mail exists only in Spam or Trash: possibly a phishing
+  look-alike, so it counts as missing;
+- LATE?: nothing in the period, but the next period has two or more: probably
+  delivered late (not counted as missing);
+- MISSING: due date plus grace days passed without a match;
+- PENDING: not due yet;
+- NOT EXPECTED: before `since` (or its due date is), or without `since` before
+  the first matching message ever; or after `until`.
+Every listed message shows its subject, so a wrong match is visible.
+Output: <data dir>/reports/expected-<timestamp>.md; exit code 1 if a period is
+MISSING or ARRIVED?.
 """
 import argparse
 import calendar
@@ -38,8 +46,19 @@ from . import config, mail_rules
 
 MONTHS_SHOWN = 12
 YEARS_SHOWN = 3
-FIELDS = {"name", "every", "due", "grace_days", "since", "subject_date", *mail_rules.CONDITIONS}
+FIELDS = {"name", "every", "due", "grace_days", "since", "until", "subject_date", *mail_rules.CONDITIONS}
 _SUBJECT_DATE = re.compile(r"\b(\d{1,2})\.(\d{1,2})\.(\d{4})\b")
+UNSEEN_PLACES = ("Spam", "Trash")
+PROBLEMS = ("MISSING", "ARRIVED?")
+
+
+def local_date(message):
+    """The local calendar date a message arrived (snapshots store UTC)."""
+    stamp = message.get("received") or message.get("date") or ""
+    try:
+        return dt.datetime.fromisoformat(stamp).astimezone().date().isoformat()
+    except ValueError:
+        return stamp[:10]
 
 
 def doc_date(doc, message):
@@ -51,7 +70,7 @@ def doc_date(doc, message):
                 return dt.date(int(found.group(3)), int(found.group(2)), int(found.group(1))).isoformat()
             except ValueError:
                 pass
-    return (message.get("received") or message.get("date") or "")[:10]
+    return local_date(message)
 
 
 def expected_path():
@@ -69,39 +88,49 @@ def load_expected(path):
             raise ValueError(f"expected {name}: every must be 'month' or 'year'")
         if not any(k in doc for k in ("from", "subject", "recipient")):
             raise ValueError(f"expected {name}: needs from, subject or recipient")
-        due_date(doc, 2000, 1)  # validates `due`
-        if "since" in doc:
-            dt.date.fromisoformat(str(doc["since"]))
+        due_date(doc, 2001, 1)  # validates `due` (2001: not a leap year)
+        for key in ("since", "until"):
+            if key in doc:
+                dt.date.fromisoformat(str(doc[key]))
     return docs
 
 
 def due_date(doc, year, month):
-    """The due date of the period (year, month); month is ignored for yearly documents."""
+    """The due date of the period (year, month); month is ignored for yearly documents.
+
+    The day is clamped to the month's length (31 → 30 or 28/29, 02-29 → 02-28).
+    """
     if doc["every"] == "month":
         day = int(doc["due"])
         if not 1 <= day <= 31:
             raise ValueError(f"expected {doc['name']}: due must be a day of the month")
-        return dt.date(year, month, min(day, calendar.monthrange(year, month)[1]))
-    mm, dd = (int(x) for x in str(doc["due"]).split("-"))
-    return dt.date(year, mm, dd)
+    else:
+        try:
+            month, day = (int(x) for x in str(doc["due"]).split("-"))
+        except ValueError:
+            raise ValueError(f"expected {doc['name']}: due must be MM-DD") from None
+        if not (1 <= month <= 12 and 1 <= day <= 31):
+            raise ValueError(f"expected {doc['name']}: due must be MM-DD")
+    return dt.date(year, month, min(day, calendar.monthrange(year, month)[1]))
 
 
 def periods(doc, today):
-    """[(key, start, due)] for the periods shown, oldest first, current last."""
+    """[(key, start, end, due)] for the periods shown, oldest first, current last."""
     out = []
     if doc["every"] == "month":
         y, m = today.year, today.month
         for _ in range(MONTHS_SHOWN):
-            out.append((f"{y}-{m:02d}", dt.date(y, m, 1), due_date(doc, y, m)))
+            end = dt.date(y + (m == 12), m % 12 + 1, 1)
+            out.append((f"{y}-{m:02d}", dt.date(y, m, 1), end, due_date(doc, y, m)))
             y, m = (y, m - 1) if m > 1 else (y - 1, 12)
     else:
         for y in range(today.year, today.year - YEARS_SHOWN, -1):
-            out.append((str(y), dt.date(y, 1, 1), due_date(doc, y, 1)))
+            out.append((str(y), dt.date(y, 1, 1), dt.date(y + 1, 1, 1), due_date(doc, y, 1)))
     return out[::-1]
 
 
 def check(docs, records, today):
-    """{doc name: [(period key, due, status, [records])]}, status ARRIVED / PENDING / MISSING / NOT EXPECTED."""
+    """{doc name: [(period key, due, status, [records])]} with the statuses in the module docstring."""
     starred = {r["internal_id"] for r in records if r["mailbox"] == "Starred" and r.get("internal_id")}
     mail, seen = [], set()
     for r in records:
@@ -115,40 +144,50 @@ def check(docs, records, today):
         condition = {k: doc[k] for k in mail_rules.CONDITIONS if k in doc}
         hits = [(doc_date(doc, m), m) for m in mail if mail_rules.matches(condition, m)]
         grace = dt.timedelta(days=int(doc.get("grace_days", 3)))
-        first = str(doc["since"]) if "since" in doc else min((d for d, _ in hits if d), default="0000-00-00")
+        since = str(doc["since"]) if "since" in doc else None
+        first = since or min((d for d, _ in hits if d), default="0000-00-00")
+        until = str(doc.get("until", "9999-12-31"))
         rows = []
-        for key, start, due in periods(doc, today):
-            end = (dt.date(start.year + 1, 1, 1) if doc["every"] == "year" else
-                   dt.date(start.year + (start.month == 12), start.month % 12 + 1, 1))
-            found = [m for d, m in hits if start.isoformat() <= d < end.isoformat()]
-            if found:
+        for key, start, end, due in periods(doc, today):
+            found = sorted((m for d, m in hits if start.isoformat() <= d < end.isoformat()),
+                           key=lambda m: m.get("received") or "")
+            seen_found = [m for m in found if m["mailbox"] not in UNSEEN_PLACES]
+            if seen_found:
                 status = "ARRIVED"
-            elif end.isoformat() <= first:
+            elif found:
+                status = "ARRIVED?"
+            elif end.isoformat() <= first or (since and due.isoformat() < since) or start.isoformat() > until:
                 status = "NOT EXPECTED"
             else:
                 status = "MISSING" if today > due + grace else "PENDING"
-            rows.append((key, due, status, sorted(found, key=lambda m: m.get("received") or "")))
-        result[doc["name"]] = rows
+            rows.append([key, due, status, found])
+        # A gap followed by a period with two or more arrivals is most likely a late delivery.
+        for prev, nxt in zip(rows, rows[1:]):
+            if prev[2] == "MISSING" and sum(m["mailbox"] not in UNSEEN_PLACES for m in nxt[3]) >= 2:
+                prev[2] = "LATE?"
+        result[doc["name"]] = [tuple(r) for r in rows]
     return result
 
 
 def report(docs, result, today, snapshot):
     def where(m):
-        flag = " ⚠" if m["mailbox"] in ("Spam", "Trash") else ""
+        flag = " ⚠" if m["mailbox"] in UNSEEN_PLACES else ""
         state = ("unread" if not m["seen"] else "read") + (", starred" if m["starred"] else "")
-        return f"{(m.get('received') or '')[:10]} in {m['mailbox'].removeprefix('Folders/')}{flag} ({state})"
+        return (f"{local_date(m)} in {m['mailbox'].removeprefix('Folders/')}{flag} ({state}): "
+                f"“{(m.get('subject') or '')[:70]}”")
 
-    missing = [(name, key) for name, rows in result.items() for key, _, status, _ in rows if status == "MISSING"]
+    problems = [(name, key) for name, rows in result.items() for key, _, status, _ in rows if status in PROBLEMS]
     out = [f"# Expected documents, {today}", "",
-           f"Snapshot `{snapshot}`. **{len(missing)} missing period(s).** ⚠ = in Spam or Trash.", "",
-           "| document | every | current period | last arrived | missing periods |", "|---|---|---|---|---|"]
+           f"Snapshot `{snapshot}`. **{len(problems)} problem period(s)** (MISSING, or ARRIVED? = only in "
+           "Spam/Trash). ⚠ = in Spam or Trash; LATE? = probably delivered in the next period.", "",
+           "| document | every | current period | last arrived | problem periods |", "|---|---|---|---|---|"]
     for doc in docs:
         rows = result[doc["name"]]
         key, due, status, found = rows[-1]
         last = next((where(f[-1]) for _, _, s, f in reversed(rows) if f), "never in the window")
         current = f"{status} (due {due})" if status != "ARRIVED" else f"arrived {where(found[-1])}"
-        gaps = ", ".join(k for k, _, s, _ in rows if s == "MISSING") or "–"
-        out.append(f"| {doc['name']} | {doc['every']} | {current} | {last} | {gaps} |")
+        gaps = ", ".join(f"{k}{'' if s == 'MISSING' else ' (' + s + ')'}" for k, _, s, _ in rows if s in PROBLEMS)
+        out.append(f"| {doc['name']} | {doc['every']} | {current} | {last} | {gaps or '–'} |")
     out += ["", "## Per period", ""]
     for doc in docs:
         out += [f"### {doc['name']}", ""]
@@ -158,7 +197,7 @@ def report(docs, result, today, snapshot):
             detail = "; ".join(where(m) for m in found) or f"due {due}"
             out.append(f"- {key}: {status} {detail}")
         out.append("")
-    return "\n".join(out), len(missing)
+    return "\n".join(out), len(problems)
 
 
 def main(argv=None):
@@ -172,12 +211,12 @@ def main(argv=None):
     snapshot = args.snapshot or max((config.DATA_DIR / "snapshots").iterdir())
     docs = load_expected(args.expected)
     result = check(docs, mail_rules._load_records(snapshot), today)
-    text, missing = report(docs, result, today, snapshot.name)
+    text, problems = report(docs, result, today, snapshot.name)
     out = config.DATA_DIR / "reports" / f"expected-{dt.datetime.now().strftime('%Y%m%d-%H%M%S')}.md"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(text, encoding="utf-8", newline="\n")
-    print(f"expected: {out}\n{len(docs)} documents, {missing} missing period(s)")
-    return 1 if missing else 0
+    print(f"expected: {out}\n{len(docs)} documents, {problems} problem period(s)")
+    return 1 if problems else 0
 
 
 if __name__ == "__main__":

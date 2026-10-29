@@ -37,17 +37,18 @@ class ExpectedTest(unittest.TestCase):
         result = mail_expected.check([MONTHLY], records, dt.date(2026, 10, 20))
         self.assertEqual(statuses(result, "Card statement")["2026-10"], "MISSING")
 
-    def test_yearly_with_spam_flag_and_starred(self):
+    def test_yearly_with_spam_only_copy_and_starred(self):
         records = [record("a", "office@kita.example", "2026-02-03", mailbox="Spam", subject="Bescheinigung"),
                    record("b", "office@kita.example", "2025-02-10", subject="Bescheinigung", seen=False),
                    record("b", "office@kita.example", "2025-02-10", mailbox="Starred"),
                    record("c", "office@kita.example", "2023-02-01", subject="Bescheinigung")]
         result = mail_expected.check([YEARLY], records, dt.date(2026, 3, 1))
-        self.assertEqual(statuses(result, "Tax certificate"), {"2024": "MISSING", "2025": "ARRIVED", "2026": "ARRIVED"})
-        text, missing = mail_expected.report([YEARLY], result, dt.date(2026, 3, 1), "snap")
-        self.assertEqual(missing, 1)
-        self.assertIn("2026-02-03 in Spam ⚠ (read)", text)
-        self.assertIn("2025-02-10 in INBOX (unread, starred)", text)
+        self.assertEqual(statuses(result, "Tax certificate"), {"2024": "MISSING", "2025": "ARRIVED", "2026": "ARRIVED?"})
+        text, problems = mail_expected.report([YEARLY], result, dt.date(2026, 3, 1), "snap")
+        self.assertEqual(problems, 2)
+        self.assertIn("in Spam ⚠ (read): “Bescheinigung”", text)
+        self.assertIn("2025-02-10 in INBOX (unread, starred): “Bescheinigung”", text)
+        self.assertIn("2024, 2026 (ARRIVED?)", text)
 
     def test_periods_before_the_first_arrival_or_since_are_not_expected(self):
         records = [record("a", "bank@example.com", "2026-08-05")]
@@ -68,8 +69,34 @@ class ExpectedTest(unittest.TestCase):
     def test_due_day_clamped_to_month_end_and_validation(self):
         doc = {**MONTHLY, "due": 31}
         self.assertEqual(mail_expected.due_date(doc, 2026, 2), dt.date(2026, 2, 28))
+        self.assertEqual(mail_expected.due_date({**YEARLY, "due": "02-29"}, 2026, 1), dt.date(2026, 2, 28))
+        self.assertEqual(mail_expected.due_date({**YEARLY, "due": "02-29"}, 2028, 1), dt.date(2028, 2, 29))
         with self.assertRaises(ValueError):
             mail_expected.due_date({**MONTHLY, "due": 40}, 2026, 1)
+        with self.assertRaises(ValueError):
+            mail_expected.due_date({**YEARLY, "due": "13-01"}, 2026, 1)
+
+    def test_a_loose_subject_matches_the_wrong_mail_and_subject_not_fixes_it(self):
+        loose = {**MONTHLY, "subject": ["Rechnung"]}
+        notice = record("a", "bank@example.com", "2026-09-03", subject="Bitte prüfen: bevorstehende Rechnungsstellung")
+        self.assertEqual(statuses(mail_expected.check([loose], [notice], dt.date(2026, 9, 20)), "Card statement")["2026-09"],
+                         "ARRIVED")
+        strict = {**MONTHLY, "subject": ["Ihre Rechnung"], "subject_not": ["bevorstehende"]}
+        self.assertEqual(statuses(mail_expected.check([strict], [notice], dt.date(2026, 9, 20)), "Card statement")["2026-09"],
+                         "MISSING")
+
+    def test_late_delivery_is_late_not_missing(self):
+        records = [record("a", "bank@example.com", "2026-07-05"), record("b", "bank@example.com", "2026-09-01"),
+                   record("c", "bank@example.com", "2026-09-05")]
+        s = statuses(mail_expected.check([MONTHLY], records, dt.date(2026, 9, 20)), "Card statement")
+        self.assertEqual((s["2026-07"], s["2026-08"], s["2026-09"]), ("ARRIVED", "LATE?", "ARRIVED"))
+
+    def test_mid_month_since_and_until(self):
+        records = [record("a", "bank@example.com", "2026-03-05")]
+        doc = {**MONTHLY, "since": "2026-05-15", "until": "2026-08-31"}
+        s = statuses(mail_expected.check([doc], records, dt.date(2026, 10, 20)), "Card statement")
+        self.assertEqual((s["2026-05"], s["2026-06"], s["2026-08"], s["2026-09"]),
+                         ("NOT EXPECTED", "MISSING", "MISSING", "NOT EXPECTED"))
 
     def test_load_rejects_unknown_keys_and_bad_cadence(self):
         import pathlib, tempfile
