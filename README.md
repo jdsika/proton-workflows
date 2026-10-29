@@ -65,6 +65,7 @@ protonflow/          Python package (stdlib only)
   mail_rules.py      sorting rules: dry run against a snapshot, compile to Sieve
   mail_apply.py      check / apply / undo a plan through the write gate (journaled)
   mail_probe.py      does the installed filter do what the rules intend? (read-only)
+  mail_expected.py   did every recurring statement, bill and certificate arrive? (read-only)
 tests/               unit tests against an in-memory IMAP server (no Bridge needed)
 docs/                design notes and decisions
   mail-best-practices.md  how to structure Proton Mail (folders, labels, filters)
