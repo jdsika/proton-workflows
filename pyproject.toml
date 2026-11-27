@@ -1,6 +1,6 @@
 [project]
 name = "protonflow"
-version = "0.1.0"
+version = "1.0.0"
 description = "Organize and automate Proton Mail through Proton Mail Bridge and Proton Pass, with a reviewed write gate."
 requires-python = ">=3.13"
 dependencies = []
