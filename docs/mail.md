@@ -48,7 +48,12 @@ previous one was applied and verified.
 | 3 | Probe: let real mail arrive, then `protonflow probe` | nothing | 2 |
 | 4 | Retro labels: `rules plan` gives mail already received its type labels, open mail also `Action` and the star | labels, stars | 3 |
 | 5 | Re-file history, one `rules refile --source <mailbox>` plan per source; delete folders left empty | moves | 3 |
-| 6 | Clean-up: delete the disabled filters, retire labels that only mirrored old folders | deletions | 2 running 1–2 weeks; 5 |
+| 6 | Clean-up: delete the disabled filters, retire labels that only mirrored old folders (`labels clear --delete`) | deletions | 2 running 1–2 weeks; 5 |
+
+Labels that carry no information at all, such as the ones an import from
+another provider puts on every message, can be cleared at any point with
+`protonflow labels clear --label <name> --delete`: it only removes labels and
+needs no filter.
 
 For a large mailbox, a throughput test first (move about 1,000 messages and
 back, through the gate) shows how fast Bridge applies a plan.

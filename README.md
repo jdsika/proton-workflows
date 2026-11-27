@@ -58,7 +58,8 @@ uv run protonflow init        # creates .env, profile/ and data/
    uv run protonflow pass-item
    ```
 
-   and copy the values when asked. It creates a custom item with the sections
+   in your own terminal window (it needs the keyboard, so not through an
+   agent's shell) and copy the values when asked. It creates a custom item with the sections
    `IMAP` and `SMTP`. The password is Bridge's mailbox password, not your
    Proton password.
 3. Check the whole chain (read-only):
@@ -99,6 +100,7 @@ uv run protonflow <command> --help       # options of one command
 | `rules test` | What each rule would match | no |
 | `rules sieve` | Generates the Sieve filter from the rules | no |
 | `rules plan` / `rules refile` | Writes a plan: labels, stars, moves | no (plan only) |
+| `labels clear` | Writes a plan that takes labels off all their messages | no (plan only) |
 | `plan check` | Validates a plan offline and prints its sha256 | no |
 | `plan approve` | The account owner approves a plan or journal (interactive) | no |
 | `plan apply` | Applies an approved plan, journaled | **yes** |
@@ -178,7 +180,7 @@ protonflow/          Python package (standard library only)
   config.py          per-account settings from the env file
   creds.py           Proton Pass access through pass-cli
   bridge.py          guarded IMAP connection: read-only, or gated by an approved plan
-  mail_*.py          one module per command (inventory, snapshot, report, rules, apply, probe, expected, overview)
+  mail_*.py          one module per command (inventory, snapshot, report, rules, labels, apply, probe, expected, overview)
 tests/               unit tests against an in-memory IMAP server
 examples/profile/    example rules and expected documents, copied by `init`
 docs/

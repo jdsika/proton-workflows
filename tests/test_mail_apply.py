@@ -418,6 +418,30 @@ class UndoTests(ApplyTestCase):
         ])
         self.assertEqual(self.server.ids("Labels/Todo"), ["B"])
 
+    def test_undo_removed_label_after_a_move_and_from_sent(self):
+        moved = self.server.add_message("Labels/Todo", "A")
+        self.server.add_message("Sent", "S")
+        sent = self.server.add_message("Labels/Todo", "S")
+        plan = self.write_plan([{"type": "remove_label", "label": "Todo", "messages": [
+            {**message(self.server, "Labels/Todo", moved), "folder": "INBOX"},
+            {**message(self.server, "Labels/Todo", sent), "folder": "Sent"}]}])
+        self.approve(plan)
+        self.assertEqual(self.run_cli("apply", plan)[0], 0)
+        # A later plan moves A out of the folder recorded in the journal.
+        self.server.boxes["Folders/Work"]["messages"].update(
+            {uid: m for uid, m in self.server.boxes["INBOX"]["messages"].items() if m["internal_id"] == "A"})
+        self.server.boxes["INBOX"]["messages"] = {
+            uid: m for uid, m in self.server.boxes["INBOX"]["messages"].items() if m["internal_id"] != "A"}
+        journal = self.journals()[0]
+        self.approve(journal)
+        code, out = self.run_cli("undo", journal)
+        self.assertEqual(code, 2, out)  # finished, with the Sent message skipped
+        self.assertEqual(self.server.ids("Labels/Todo"), ["A"])
+        undo = self.read_lines(self.journals("*-undo-*.jsonl")[0])
+        reasons = [m.get("reason", "") for r in undo if r.get("status") == "skipped"
+                   for m in (r.get("messages") or []) if isinstance(m, dict)]
+        self.assertTrue(any("never touched" in reason for reason in reasons), undo)
+
     def test_undo_folder_operations(self):
         self.apply_and_undo([
             {"type": "create_folder", "path": "Work/New"},

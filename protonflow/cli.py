@@ -26,6 +26,7 @@ COMMANDS = {
     "report": ("mail_report", "summarize a snapshot: senders, filing, labels"),
     "overview": ("mail_overview", "rules, folder tree and labels with counts"),
     "rules": ("mail_rules", "test | sieve | plan | refile: work with the sorting rules"),
+    "labels": ("mail_labels", "clear: plan to take labels off all their messages (e.g. import leftovers)"),
     "probe": ("mail_probe", "does the installed filter do what the rules intend? (read-only)"),
     "expected": ("mail_expected", "did every recurring document arrive? (read-only)"),
     "plan": ("mail_apply", "check | approve | apply | undo: the write gate"),
@@ -102,11 +103,17 @@ def cmd_pass_item(argv):
     def ask(prompt, default=""):
         return input(f"{prompt}{f' [{default}]' if default else ''}: ").strip() or default
 
-    host = ask("Hostname", "127.0.0.1")
-    imap_port, smtp_port = ask("IMAP port", "1143"), ask("SMTP port", "1025")
-    security = ask("Security", "STARTTLS")
-    user = ask("Username (your Proton address)")
-    password = getpass.getpass("Password (Bridge's mailbox password, not your Proton password): ")
+    # isatty() is not enough: on Windows a null stdin (e.g. an agent's shell)
+    # also counts as a terminal and only fails at the first read.
+    try:
+        host = ask("Hostname", "127.0.0.1")
+        imap_port, smtp_port = ask("IMAP port", "1143"), ask("SMTP port", "1025")
+        security = ask("Security", "STARTTLS")
+        user = ask("Username (your Proton address)")
+        password = getpass.getpass("Password (Bridge's mailbox password, not your Proton password): ")
+    except EOFError:
+        raise SystemExit("\npass-item got no keyboard input: run it yourself in a terminal window, "
+                         "not through an agent's shell") from None
     if not (user and password):
         raise SystemExit("username and password are required")
 

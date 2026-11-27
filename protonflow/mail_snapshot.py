@@ -3,6 +3,7 @@
 Mailboxes are opened with EXAMINE and headers fetched with BODY.PEEK, so no
 flags change. `All Mail` is skipped: it is the union of the other folders.
 Output: <data dir>/snapshots/<timestamp>/{mailboxes.json,headers.jsonl}
+An interrupted run leaves <timestamp>.partial, which no command reads.
 
 Each record carries the message's UID, the mailbox's UIDVALIDITY and Bridge's
 X-Pm-Internal-Id, which is what a plan needs to identify a message again.
@@ -162,7 +163,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
     sys.stdout.reconfigure(encoding="utf-8")
 
-    out = pathlib.Path(args.out) / dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    final = pathlib.Path(args.out) / dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    # Written under a .partial name and renamed when complete, so an
+    # interrupted run is never taken for the latest snapshot.
+    out = final.with_name(final.name + ".partial")
     out.mkdir(parents=True)
     conn = bridge.connect("Snapshot Proton Mail headers (read-only) to analyze folder and label structure")
     duplicates = collections.Counter()
@@ -187,6 +191,7 @@ def main(argv=None):
         write_mailboxes()  # now with uidvalidity per mailbox
     finally:
         conn.logout()
+    out = out.rename(final)
     repeated = sum(1 for n in duplicates.values() if n > 1)
     if repeated:
         print(f"warning: {repeated} Message-IDs occur more than once within the same mailbox "

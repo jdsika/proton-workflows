@@ -44,6 +44,39 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(cli._account_name(pathlib.Path(".env.work")), "work")
 
 
+class SnapshotTests(unittest.TestCase):
+    def test_latest_skips_an_interrupted_snapshot(self):
+        tmp = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        (tmp / "snapshots" / "20260101-000000").mkdir(parents=True)
+        (tmp / "snapshots" / "20260102-000000.partial").mkdir()
+        with mock.patch.object(config, "DATA_DIR", tmp):
+            self.assertEqual(config.latest_snapshot().name, "20260101-000000")
+
+
+class ClearLabelsTests(unittest.TestCase):
+    def record(self, mailbox, uid, internal_id, kind):
+        return {"mailbox": mailbox, "kind": kind, "uid": uid, "uidvalidity": 7, "internal_id": internal_id,
+                "message_id": f"<{internal_id}@example.com>"}
+
+    def test_removes_the_label_and_remembers_the_folder(self):
+        from protonflow import mail_labels
+        records = [self.record("INBOX", 1, "a", "system"), self.record("Folders/Work", 4, "b", "folder"),
+                   self.record("Labels/Imported", 10, "a", "label"), self.record("Labels/Imported", 11, "b", "label"),
+                   self.record("Labels/Keep", 20, "a", "label")]
+        boxes = {"INBOX", "Folders/Work", "Labels/Imported", "Labels/Keep"}
+        actions, counts = mail_labels.clear_plan(records, boxes, ["Imported"], delete=True)
+        self.assertEqual([a["type"] for a in actions], ["remove_label", "delete_empty_label"])
+        self.assertEqual([(m["uid"], m["folder"]) for m in actions[0]["messages"]],
+                         [(10, "INBOX"), (11, "Folders/Work")])
+        self.assertEqual(sum(counts.values()), 2)
+
+    def test_unknown_label_is_refused(self):
+        from protonflow import mail_labels
+        with self.assertRaises(ValueError):
+            mail_labels.clear_plan([], {"INBOX"}, ["Nope"])
+
+
 class InitTests(unittest.TestCase):
     def test_second_account_gets_its_own_folders_and_item(self):
         tmp = pathlib.Path(tempfile.mkdtemp())
@@ -82,6 +115,23 @@ class ApproveTests(unittest.TestCase):
     def test_refuses_without_a_terminal(self):
         with self.assertRaises(PermissionError):
             self.approve([], interactive=False)
+
+    def test_no_input_writes_nothing(self):
+        def eof(prompt):
+            raise EOFError
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(PermissionError):
+            mail_apply.cmd_approve(argparse.Namespace(file=self.plan), ask=eof, interactive=True)
+        self.assertFalse(self.plan.with_name("plan.json.approved").exists())
+
+    def test_pass_item_without_input_stops_cleanly(self):
+        with mock.patch.object(sys.stdin, "isatty", return_value=True), \
+                mock.patch("builtins.input", side_effect=EOFError), \
+                mock.patch.object(config, "require", side_effect=lambda name: "x"), \
+                mock.patch.object(creds, "ensure_session") as session, \
+                contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as stop:
+            cli.cmd_pass_item([])
+        self.assertIn("no keyboard input", str(stop.exception.code))
+        session.assert_not_called()
 
     def test_wrong_hash_writes_nothing(self):
         self.assertEqual(self.approve(["00000000"]), 1)

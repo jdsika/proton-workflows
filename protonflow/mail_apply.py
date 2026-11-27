@@ -651,7 +651,8 @@ class Applier:
         if action["mailbox"] is None:  # undo of remove_label without a known folder
             for folder, group in self._place(action["messages"]).items():
                 if folder is None:
-                    self._skip_messages(index, action, [(m, "not found in any folder") for m in group])
+                    self._skip_messages(index, action, [(m, "not found in any folder outside Sent, Trash, Spam "
+                                                           "and Drafts (those are never touched)") for m in group])
                 else:
                     self.do_add_label(index, {**action, "mailbox": folder, "messages": group})
             return
@@ -826,11 +827,12 @@ def invert(record):
                  "messages": [{**_identity(m), "uid": m.get("dest_uid"), "uidvalidity": record.get("dest_uidvalidity"),
                                "folder": record["mailbox"]} for m in msgs]}]
     if typ == "remove_label":
-        by_folder = collections.defaultdict(list)
-        for m in msgs:
-            by_folder[m.get("folder")].append({**_identity(m), "uid": None, "uidvalidity": None})
-        return [{"type": "add_label", "mailbox": folder, "label": record["label"], "messages": group}
-                for folder, group in by_folder.items()]
+        # The folder is searched at undo time (mailbox None): a later plan may
+        # have moved the message, and one in Sent, Trash, Spam or Drafts is
+        # never touched, so it is skipped with a reason instead of failing the
+        # whole undo.
+        return [{"type": "add_label", "mailbox": None, "label": record["label"],
+                 "messages": [{**_identity(m), "uid": None, "uidvalidity": None} for m in msgs]}]
     if typ == "flag":
         return [{"type": "flag", "mailbox": record["mailbox"], "flag": record["flag"], "set": not record["set"],
                  "messages": [{**_identity(m), "uidvalidity": record.get("uidvalidity")} for m in msgs]}]
@@ -910,10 +912,14 @@ def cmd_approve(args, ask=input, interactive=None):
             print(f"summary: {summary}")
     print("\n".join(summarize(actions)))
     print(f"sha256: {digest}")
-    if ask("Type the first 8 characters of the sha256 to approve: ").strip().lower() != digest[:8]:
-        print("not approved")
-        return 1
-    note = ask("Note, e.g. who approved after which review (optional): ").strip()
+    # On Windows a null stdin passes isatty() and only fails at the first read.
+    try:
+        if ask("Type the first 8 characters of the sha256 to approve: ").strip().lower() != digest[:8]:
+            print("not approved")
+            return 1
+        note = ask("Note, e.g. who approved after which review (optional): ").strip()
+    except EOFError:
+        raise PermissionError("approve got no keyboard input: run it yourself in a terminal window") from None
     approval = target.with_name(target.name + ".approved")
     approval.write_text(f"{digest}  approved {dt.date.today().isoformat()} {note}".rstrip() + "\n",
                         encoding="utf-8", newline="\n")

@@ -55,7 +55,9 @@ reviewed and explicitly approved before it runs.** This applies to Mail
 6. **Undo.** `protonflow plan undo <journal.jsonl>` builds the
    inverse of every completed step, in reverse order, and runs it through the
    same apply machinery: moved messages are moved back, added labels removed,
-   removed labels re-added, flags reverted, created folders and labels
+   removed labels re-added (the message is looked up in whatever folder it is
+   in by then; one in Sent, Trash, Spam or Drafts is skipped, with the reason
+   in the journal, because those are never touched), flags reverted, created folders and labels
    deleted only if empty, renames reversed, deleted folders re-created
    (empty). Messages are found through their recorded destination UID when
    it still verifies, otherwise by one batched `UID SEARCH OR HEADER

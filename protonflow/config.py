@@ -57,7 +57,8 @@ PROFILE_DIR = path("PROTONFLOW_PROFILE_DIR", "profile")
 def latest_snapshot():
     """Newest snapshot directory, or raise with a hint."""
     root = DATA_DIR / "snapshots"
-    snapshots = sorted(p for p in root.iterdir() if p.is_dir()) if root.is_dir() else []
+    snapshots = sorted(p for p in root.iterdir()
+                       if p.is_dir() and not p.name.endswith(".partial")) if root.is_dir() else []
     if not snapshots:
         raise SystemExit(f"no snapshot in {root}: run `protonflow snapshot` first")
     return snapshots[-1]
