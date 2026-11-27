@@ -97,10 +97,22 @@ class GatedTests(unittest.TestCase):
         self.conn = fakeimap.make_connection(bridge.GatedIMAP4, self.server)
 
     def refused(self, call):
+        # Refused by the guard, or (newer Pythons) already by imaplib's own
+        # argument checks; either way nothing may reach the server.
         sent_before = len(self.server.sent)
-        with self.assertRaises(PermissionError):
+        with self.assertRaises((PermissionError, ValueError)):
             call()
         self.assertEqual(len(self.server.sent), sent_before)
+
+    def test_store_only_system_flags(self):
+        self.conn.select('"INBOX"')
+        for flags in ("(\\Flagged extra)", "(custom)", "()", "\\Flagged extra"):
+            self.refused(lambda: self.conn.uid("STORE", "1", "+FLAGS.SILENT", flags))
+        self.assertEqual(self.conn.uid("STORE", "1", "+FLAGS.SILENT", "(\\Seen)")[0], "OK")
+
+    def test_list_keeps_the_empty_reference(self):
+        self.assertEqual(self.conn.list()[0], "OK")
+        self.refused(lambda: self.conn.status('""', "(MESSAGES)"))
 
     def test_system_mailboxes_not_deleted_or_renamed(self):
         self.refused(lambda: self.conn.delete('"INBOX"'))

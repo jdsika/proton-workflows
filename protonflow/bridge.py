@@ -46,6 +46,7 @@ _ATOM_RE = re.compile(r'[^\s"(){}%*\\\]\x00-\x1f\x7f]+')
 _QUOTED_RE = re.compile(r'"(?:[^"\\\r\n]|\\["\\])*"')
 _STORE_OP_RE = re.compile(r"[+-]?FLAGS(\.SILENT)?")
 _FLAG_LIST_RE = re.compile(r"\((?:\\?[A-Za-z0-9_$.\-]+(?: \\?[A-Za-z0-9_$.\-]+)*)?\)")
+_STORE_FLAGS = frozenset({"\\SEEN", "\\FLAGGED", "\\DELETED"})
 
 
 class _Unknown:
@@ -106,6 +107,11 @@ def _split(name, args):
     rest = [a for a in args if a is not None]
     if rest and _text(name).upper() == "UID" and _text(rest[0]).upper() == verb:
         rest = rest[1:]
+    # Newer imaplib turns an empty argument into the quoted empty string, so
+    # that is refused too; only LIST/LSUB use it, as the reference name.
+    for i, value in enumerate(rest):
+        if _text(value) == '""' and not (verb in ("LIST", "LSUB") and i == 0):
+            raise PermissionError("IMAP command arguments must not be empty")
     return verb, rest
 
 
@@ -230,9 +236,14 @@ class GatedIMAP4(GuardedIMAP4):
         if not (_QUOTED_RE.fullmatch(text) or _ATOM_RE.fullmatch(text)):
             self._refuse(f"{verb}: malformed mailbox argument {text!r}")
         try:
-            return mailbox_name(text)
+            name = mailbox_name(text)
         except PermissionError as exc:
             self._refuse(f"{verb}: {exc}")
+        # Newer imaplib quotes an argument such as '"A" "B"' into one name
+        # with quotes in it; no mailbox these tools touch has one.
+        if '"' in name or "\\" in name:
+            self._refuse(f"{verb}: mailbox name with quote or backslash {name!r}")
+        return name
 
     def _shape(self, verb, args, *patterns):
         if len(args) != len(patterns) or not all(p.fullmatch(_text(a)) for a, p in zip(args, patterns)):
@@ -275,6 +286,12 @@ class GatedIMAP4(GuardedIMAP4):
                     self._refuse(f"RENAME of or onto system mailbox {target!r} is not allowed")
         elif verb == "STORE":
             self._shape(verb, rest, _UIDSET_RE, _STORE_OP_RE, _FLAG_LIST_RE)
+            # Only the system flags the tools use; a keyword could mean
+            # anything to a server (newer imaplib also wraps a bare flag
+            # string in parentheses, so the list form alone proves nothing).
+            flags = rest[2][1:-1].split()
+            if not flags or any(f.upper() not in _STORE_FLAGS for f in flags):
+                self._refuse(f"STORE: only {', '.join(sorted(_STORE_FLAGS))} may be changed, not {rest[2]!r}")
             if "\\DELETED" in rest[2].upper() and not in_labels:
                 self._refuse(f"STORE \\Deleted is only allowed under {LABEL_PREFIX}, not in {selected!r}")
         elif verb == "EXPUNGE":
