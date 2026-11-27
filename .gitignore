@@ -1,16 +1,20 @@
-# Personal settings and data: never commit. The repo is shared between people;
-# everything person-specific lives in .env, the profile dir and Proton Pass.
+# Per-account settings and data: never commit.
 .env
-profile/
-data/
+.env.*
+!.env.example
+/profile/
+/data/
 
 # Python
 __pycache__/
 *.py[cod]
+*.egg-info/
 .venv/
+uv.lock
 
 # Editors / OS
 .vscode/
 .idea/
+.DS_Store
 Thumbs.db
 desktop.ini

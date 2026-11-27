@@ -155,11 +155,11 @@ def fetch_mailbox(conn, box, batch):
             yield record
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", default=config.DATA_DIR / "snapshots", help="snapshot root directory")
     parser.add_argument("--batch", type=int, default=1000, help="messages per FETCH")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     sys.stdout.reconfigure(encoding="utf-8")
 
     out = pathlib.Path(args.out) / dt.datetime.now().strftime("%Y%m%d-%H%M%S")

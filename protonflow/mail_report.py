@@ -166,19 +166,17 @@ def report(records, snapshot_name):
     return "\n".join(out) + "\n"
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--snapshot", help="snapshot directory (default: latest)")
-    parser.add_argument("--root", default=config.DATA_DIR, help="data directory")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     sys.stdout.reconfigure(encoding="utf-8")
 
-    root = pathlib.Path(args.root)
-    snapshot = pathlib.Path(args.snapshot) if args.snapshot else max((root / "snapshots").iterdir())
+    snapshot = pathlib.Path(args.snapshot) if args.snapshot else config.latest_snapshot()
     text = report(load(snapshot), snapshot.name)
-    out = root / "reports" / f"{snapshot.name}.md"
+    out = config.DATA_DIR / "reports" / f"{snapshot.name}.md"
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(text, encoding="utf-8")
+    out.write_text(text, encoding="utf-8", newline="\n")
     print(f"report: {out}")
 
 

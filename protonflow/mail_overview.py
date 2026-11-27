@@ -1,6 +1,6 @@
 """Overview of the mail structure: rules, folders and labels with counts (read-only).
 
-    python -m protonflow.mail_overview [--snapshot DIR] [--rules FILE]
+    protonflow overview [--snapshot DIR] [--rules FILE]
 
 Output: <data dir>/reports/overview-<timestamp>.md with
 - every rule in filter order: area, name, conditions, actions;
@@ -79,7 +79,7 @@ def main(argv=None):
     parser.add_argument("--rules", type=pathlib.Path, default=mail_rules.rules_path())
     args = parser.parse_args(argv)
     sys.stdout.reconfigure(encoding="utf-8")
-    snapshot = args.snapshot or max((config.DATA_DIR / "snapshots").iterdir())
+    snapshot = args.snapshot or config.latest_snapshot()
     source = args.rules.read_bytes()
     rules_hash = hashlib.sha256(source).hexdigest()
     rules, _ = mail_rules.load_rules(args.rules)

@@ -3,7 +3,7 @@
 A filter cannot notice mail that never comes. This report checks recurring
 documents against a snapshot, period by period.
 
-    python -m protonflow.mail_expected [--snapshot DIR] [--today YYYY-MM-DD]
+    protonflow expected [--snapshot DIR] [--today YYYY-MM-DD]
 
 The list lives in <profile dir>/expected.toml (personal, git-ignored):
 
@@ -14,8 +14,8 @@ The list lives in <profile dir>/expected.toml (personal, git-ignored):
     every = "month"                          # "month" or "year"
     due = 7                                  # month: day of the month; year: "MM-DD"
     grace_days = 3                           # optional, default 3
-    since = "2026-01-01"                     # optional: expected from this date on
-    until = "2026-12-31"                     # optional: no longer expected after this date
+    since = "2025-01-01"                     # optional: expected from this date on
+    until = "2027-12-31"                     # optional: no longer expected after this date
     subject_date = true                      # optional: the period is the date
                                              # (DD.MM.YYYY) the subject names
 
@@ -208,7 +208,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     sys.stdout.reconfigure(encoding="utf-8")
     today = dt.date.fromisoformat(args.today)
-    snapshot = args.snapshot or max((config.DATA_DIR / "snapshots").iterdir())
+    snapshot = args.snapshot or config.latest_snapshot()
     docs = load_expected(args.expected)
     result = check(docs, mail_rules._load_records(snapshot), today)
     text, problems = report(docs, result, today, snapshot.name)

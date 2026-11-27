@@ -5,7 +5,7 @@ saved), compare the rules' intent with the snapshot: the folder (INBOX or a
 folder path), every label, and the star. Mail the filter never acts on is not
 judged: spam and trash, your own mail, and mail no rule matches.
 
-    python -m protonflow.mail_probe --since 2026-10-28T22:30 [--snapshot DIR]
+    protonflow probe --since YYYY-MM-DDTHH:MM [--snapshot DIR]
 
 A difference on mail you have not opened yet is a FAIL: it is in the wrong
 folder (Archive excepted) or lacks an intended label or the star. A
@@ -141,7 +141,7 @@ def main(argv=None):
         parser.error(f"--since: {exc}")
     since = (when if when.tzinfo else when.replace(tzinfo=dt.timezone.utc)).astimezone(dt.timezone.utc).isoformat()
 
-    snapshot = args.snapshot or max((config.DATA_DIR / "snapshots").iterdir())
+    snapshot = args.snapshot or config.latest_snapshot()
     records = mail_rules._load_records(snapshot)
     if records and "received" not in records[0]:
         parser.error("the snapshot has no arrival times: retake it with the current snapshot tool")

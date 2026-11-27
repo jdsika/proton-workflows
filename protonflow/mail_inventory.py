@@ -6,10 +6,10 @@ import sys
 from . import bridge
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--json", action="store_true", help="print JSON instead of a table")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     sys.stdout.reconfigure(encoding="utf-8")
 
     conn = bridge.connect("List Proton Mail folders and labels with counts (read-only inventory)")

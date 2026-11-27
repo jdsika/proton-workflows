@@ -6,7 +6,8 @@ reviewed and explicitly approved before it runs.** This applies to Mail
 
 ## Steps
 
-1. **Plan (read-only).** A dry run writes a plan file to `data/plans/`.
+1. **Plan (read-only).** A dry run (e.g. `protonflow rules plan` or
+   `protonflow rules refile`) writes a plan file to `<data dir>/plans/`.
    It lists every single action: which message, from where, to where, and
    which rule caused it. It never contacts the server in write mode.
 2. **Review.** A human-readable summary of the plan goes into the PR or chat:
@@ -20,17 +21,19 @@ reviewed and explicitly approved before it runs.** This applies to Mail
    review) or explicitly accepted. The review is stored next to the plan.
 4. **Approve.** The account owner explicitly approves *that* plan,
    identified by its SHA-256, after reading the review. Approval never
-   carries over to a different or regenerated plan. The approval is a file
-   the owner writes by hand next to the plan:
+   carries over to a different or regenerated plan. The owner runs, in
+   their own terminal:
 
    ```
-   data/plans/<plan>.json            the plan (written by a tool)
-   data/plans/<plan>.json.approved   first token: the plan's sha256, then free text
+   protonflow plan check   <plan.json>    validates offline, prints the sha256
+   protonflow plan approve <plan.json>    owner retypes the first 8 hex digits
    ```
 
-   e.g. `3f2a...e9  approved after review R-12, 2026-01-31`. The hash to
-   approve is printed by `python -m protonflow.mail_apply check <plan>`.
-5. **Apply.** `python -m protonflow.mail_apply apply <plan>` reads the plan
+   `approve` refuses to run without an interactive terminal, so an agent
+   cannot approve its own plan. It writes `<plan>.json.approved` next to the
+   plan: the sha256 first, then the date and a free-text note. Writing that
+   file in a text editor is equivalent.
+5. **Apply.** `protonflow plan apply <plan.json>` reads the plan
    file once, hashes exactly those bytes, runs the offline check on them and
    then asks `bridge.connect(reason, approved_plan=<plan>, digest=…)` for a
    writable connection. That call refuses unless the digest equals the hash
@@ -49,7 +52,7 @@ reviewed and explicitly approved before it runs.** This applies to Mail
    must be built from a snapshot taken with the current snapshot tool: older
    snapshots have no `internal_id`/`uidvalidity` and `check` refuses such
    plans.
-6. **Undo.** `python -m protonflow.mail_apply undo <journal>` builds the
+6. **Undo.** `protonflow plan undo <journal.jsonl>` builds the
    inverse of every completed step, in reverse order, and runs it through the
    same apply machinery: moved messages are moved back, added labels removed,
    removed labels re-added, flags reverted, created folders and labels
@@ -60,12 +63,12 @@ reviewed and explicitly approved before it runs.** This applies to Mail
    exactly. Message-ID is searched only for messages that have no internal
    id, and only a unique match counts; a refused search is a skip. An undo
    is a write, so it needs `<journal>.approved` with the journal's sha256
-   (the apply step prints it) and writes a journal of its own, which can be
+   (`protonflow plan approve <journal.jsonl>`) and writes a journal of its own, which can be
    undone again the same way. A journal that stopped mid-way can be undone:
    only the steps it recorded as done are reversed.
 7. **Probe.** Applied is not the same as working. After every apply, a fresh
    snapshot is compared with the plan (every label, star and move), and once
-   real mail arrives, `python -m protonflow.mail_probe --since <save time>`
+   real mail arrives, `protonflow probe --since <save time>`
    compares where each new message landed with what the rules intend. It
    lists failures, changes you may have made yourself, and new mail no rule
    matched. The probe shares the rules' model, so it finds where the filter

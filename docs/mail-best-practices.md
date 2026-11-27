@@ -1,7 +1,7 @@
 # Mail best practices for Proton Mail
 
 How to organize a Proton Mail account so that nothing important gets missed,
-based on what Proton actually supports (as of October 2026) and on established
+based on what Proton actually supports (checked October 2026) and on established
 email-management practice. Sources are listed at the end; claims marked
 *(code)* come from Proton's open-source clients rather than the support docs
 and may change without notice.
@@ -69,7 +69,7 @@ done    ─▶ Archive (one key; type labels stay, so search finds it)
   generated and must not be edited in the web app.
 - **Rules:** `<area>: <what> (<who>)`. The area is the purpose, e.g. `Bill`,
   `Tax`, `Security`, `Kids`, `Home`, `Unverified`; the parentheses name the
-  senders, e.g. `Bill: card statement (TF Bank)`. Reasons, such as a weak
+  senders, e.g. `Bill: card statement (Example Bank)`. Reasons, such as a weak
   DMARC policy, go in comments, not in the name.
 - **Folders:** English category names, singular where natural (`Finance`,
   `Travel`, `Shopping`, `Accounts`). Proper names stay as written (an

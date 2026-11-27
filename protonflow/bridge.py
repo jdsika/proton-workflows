@@ -352,8 +352,7 @@ def refresh_capabilities(conn):
 
     imaplib caches the pre-login greeting, in which Bridge advertises only
     IMAP4rev1/IDLE/ID/STARTTLS; MOVE, UIDPLUS and UNSELECT appear only after
-    login (observed 2026-10-28). Code that checks `conn.capabilities` needs
-    the post-login list.
+    login. Code that checks `conn.capabilities` needs the post-login list.
     """
     typ, data = conn.capability()
     if typ == "OK" and data and data[-1]:

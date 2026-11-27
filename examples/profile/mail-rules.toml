@@ -1,0 +1,56 @@
+# Sorting rules for one account. `protonflow init` copies this example into
+# your profile folder; replace the rules with your own.
+#
+# The first matching rule wins (top to bottom). Conditions in a rule must all
+# hold; a list matches if any entry does. All keys are explained in
+# `protonflow rules --help`. Name rules `<area>: <what> (<who>)`.
+
+[report]
+# `protonflow rules test` lists mail with these subject words that no rule stars.
+gap_keywords = ["invoice", "contract", "deadline", "overdue", "reminder", "action required"]
+
+# --- Needs action: stays in INBOX, labelled and starred ------------------------
+
+[[rule]]
+name = "Bill: invoices (Example Supplier)"
+from = ["@billing.example.com"]
+subject = ["invoice"]
+labels = ["Action", "Bill"]
+folder = "inbox"
+star = true
+history_folder = "Finance"
+
+[[rule]]
+name = "Security: sign-in alerts (Example IdP)"
+from = ["security@idp.example.com"]
+labels = ["Action", "Security"]
+folder = "inbox"
+star = true
+
+[[rule]]
+name = "Review: requested reviews (GitHub)"
+from = ["notifications@github.com"]
+recipient = ["review_requested@*", "mention@*", "assign@*"]
+labels = ["Action"]
+folder = "inbox"
+star = true
+
+# --- Filed on arrival ----------------------------------------------------------
+
+[[rule]]
+name = "Notifications: everything else (GitHub)"
+from = ["notifications@github.com"]
+folder = "Notifications/GitHub"
+
+[[rule]]
+name = "Finance: receipts (Example Shop)"
+from = ["@shop.example.com"]
+subject = ["receipt", "order confirmation"]
+labels = ["Bill"]
+folder = "Finance"
+
+[[rule]]
+name = "Newsletter: bulk mail without a better home"
+from = ["@news.example.org"]
+bulk = true
+folder = "Newsletters"

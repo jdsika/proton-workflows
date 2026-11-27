@@ -275,7 +275,7 @@ class FakeServer:
 
     def _transfer(self, uidset, dest, move):
         if getattr(self, "readonly", False):
-            return [], "NO the mailbox is read-only"  # observed on Bridge 2026-10-28 for UID COPY
+            return [], "NO the mailbox is read-only"  # as Bridge answers UID COPY after EXAMINE
         if dest not in self.boxes:
             return [], "NO [TRYCREATE] no such mailbox"
         src, dst = self._box(), self.boxes[dest]

@@ -4,10 +4,10 @@ Rules live in <profile dir>/mail-rules.toml (personal, git-ignored). Conditions
 in a rule must all hold; a list matches if any entry does. The first matching
 rule wins, mirroring the `return` in the generated script.
 
-    python -m protonflow.mail_rules test [--since YYYY-MM-DD]
-    python -m protonflow.mail_rules sieve
-    python -m protonflow.mail_rules plan [--since YYYY-MM-DD] [--open-since YYYY-MM-DD]
-    python -m protonflow.mail_rules refile --source MAILBOX [--source ...] --open-since YYYY-MM-DD
+    protonflow rules test [--since YYYY-MM-DD]
+    protonflow rules sieve
+    protonflow rules plan [--since YYYY-MM-DD] [--open-since YYYY-MM-DD]
+    protonflow rules refile --source MAILBOX [--source ...] --open-since YYYY-MM-DD
 
 `plan` writes a write-gate plan (see docs/write-gate.md) that gives mail
 already received the labels and stars the rules would give it today. Mail that
@@ -33,7 +33,7 @@ folder of the first home rule that also matches (a thread stays together),
 else to Archive. A source other than INBOX and Archive is being dissolved, so
 its leftover mail goes to Archive too; its unread recent mail returns to INBOX
 unless the sender failed DMARC or Proton scored it as spam, and its stars
-don't count (old filters starred whole senders). Starred mail never leaves
+don't count (old filters often starred whole senders). Starred mail never leaves
 INBOX, and Archive is never emptied into INBOX. Moves come in chunks of 1,000.
 
 Rule keys:
@@ -599,7 +599,7 @@ def report(rules, settings, messages, since):
     return "\n".join(out) + "\n"
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", choices=["test", "sieve", "plan", "refile"])
     parser.add_argument("--rules", type=pathlib.Path, default=rules_path())
@@ -621,7 +621,7 @@ def main():
     parser.add_argument("--source", action="append", default=[],
                         help="refile: mailbox to re-file, e.g. INBOX or Folders/Gmail (repeatable)")
     parser.add_argument("--plan-id", help="plan/refile: id and directory name under data/plans")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     sys.stdout.reconfigure(encoding="utf-8")
 
     try:
@@ -640,7 +640,7 @@ def main():
     source_hash = hashlib.sha256(source).hexdigest()
     rules, settings = load_rules(args.rules)
     if args.command != "sieve":
-        snapshot = args.snapshot or max((config.DATA_DIR / "snapshots").iterdir())
+        snapshot = args.snapshot or config.latest_snapshot()
 
     if args.command in ("plan", "refile"):
         out = config.DATA_DIR / "plans" / plan_id / "plan.json"

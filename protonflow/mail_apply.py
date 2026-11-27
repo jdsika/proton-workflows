@@ -1,8 +1,9 @@
 """Apply an approved mail plan through the write gate, or undo it from its journal.
 
-    python -m protonflow.mail_apply check <plan.json>
-    python -m protonflow.mail_apply apply <plan.json>
-    python -m protonflow.mail_apply undo  <journal.jsonl>
+    protonflow plan check   <plan.json>
+    protonflow plan approve <plan.json | journal.jsonl>   (the account owner, in a terminal)
+    protonflow plan apply   <plan.json>
+    protonflow plan undo    <journal.jsonl>
 
 Plan files are written by other tools, never by hand:
     {"plan_id": str, "created": iso, "snapshot": path, "actions": [...]}
@@ -883,6 +884,43 @@ def cmd_check(args):
     return 1 if problems else 0
 
 
+def cmd_approve(args, ask=input, interactive=None):
+    """Write `<file>.approved` after the account owner retyped the start of its sha256.
+
+    Only in an interactive terminal: approval is the owner's decision, never
+    a step an agent or script takes on its own.
+    """
+    if not (sys.stdin.isatty() if interactive is None else interactive):
+        raise PermissionError("approve needs the account owner at an interactive terminal")
+    target = args.file
+    if target.suffix == ".jsonl":
+        header, records, digest = read_journal(target)
+        actions = inverse_actions(records)
+        print(f"undo of journal {target.name} (plan {header['plan_id']}): {len(actions)} inverse actions")
+    else:
+        plan, problems, _, digest = load_plan(target)
+        if problems:
+            for p in problems:
+                print(f"violation: {p}")
+            raise PermissionError("the plan does not pass check; it cannot be approved")
+        actions = plan["actions"]
+        print(f"plan {plan['plan_id']}: {len(actions)} actions")
+        summary = target.with_name("summary.md")
+        if summary.is_file():
+            print(f"summary: {summary}")
+    print("\n".join(summarize(actions)))
+    print(f"sha256: {digest}")
+    if ask("Type the first 8 characters of the sha256 to approve: ").strip().lower() != digest[:8]:
+        print("not approved")
+        return 1
+    note = ask("Note, e.g. who approved after which review (optional): ").strip()
+    approval = target.with_name(target.name + ".approved")
+    approval.write_text(f"{digest}  approved {dt.date.today().isoformat()} {note}".rstrip() + "\n",
+                        encoding="utf-8", newline="\n")
+    print(f"approved: {approval}")
+    return 0
+
+
 def execute(conn, journal, actions, locate):
     """Run actions until the first error; print the outcome. Returns an exit code.
 
@@ -968,13 +1006,15 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("check", help="validate a plan offline").add_argument("plan", type=pathlib.Path)
+    sub.add_parser("approve", help="account owner: approve a plan or journal by its sha256 (interactive)"
+                   ).add_argument("file", type=pathlib.Path)
     sub.add_parser("apply", help="apply an approved plan").add_argument("plan", type=pathlib.Path)
     sub.add_parser("undo", help="reverse an applied journal").add_argument("journal", type=pathlib.Path)
     args = parser.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):  # not when stdout is captured in tests
         sys.stdout.reconfigure(encoding="utf-8")
     try:
-        return {"check": cmd_check, "apply": cmd_apply, "undo": cmd_undo}[args.command](args)
+        return {"check": cmd_check, "approve": cmd_approve, "apply": cmd_apply, "undo": cmd_undo}[args.command](args)
     except PermissionError as exc:
         print(f"refused: {exc}")
         return 1
