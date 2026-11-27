@@ -62,6 +62,16 @@ class MatchingTest(unittest.TestCase):
         self.assertTrue(mail_rules.matches(rule, self.msg("a@b.c", to=["[x]y@b.c"])))
         self.assertFalse(mail_rules.matches(rule, self.msg("a@b.c", to=["xy@b.c"])))
 
+    def test_recipient_not_keeps_shared_mail_with_you(self):
+        rule = {"name": "r", "recipient": ["colleague@example.com"], "recipient_not": ["me*@example.com"],
+                "folder": "Colleague"}
+        self.assertTrue(mail_rules.matches(rule, self.msg("a@b.c", to=["Colleague@example.com"])))
+        self.assertFalse(mail_rules.matches(rule, self.msg("a@b.c", to=["colleague@example.com", "me@example.com"])))
+        self.assertFalse(mail_rules.matches(rule, self.msg("a@b.c", to=["other@example.com"])))
+        sieve = mail_rules.to_sieve([rule], "0" * 64)
+        self.assertIn('not address :all :comparator "i;unicode-casemap" :matches ["To", "Cc"] ["me*@example.com"]',
+                      sieve)
+
 
 class RetroPlanTest(unittest.TestCase):
     def test_open_trusted_mail_gets_open_label_and_star_older_mail_only_type_labels(self):

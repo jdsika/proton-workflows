@@ -44,6 +44,8 @@ Rule keys:
   subject          subject contains any of these (case-insensitive)
   subject_not      subject contains none of these
   recipient        To/Cc address matches any of these globs (* and ?)
+  recipient_not    no To/Cc address matches any of these globs, e.g. mail for a
+                   colleague that does not also go to you
   bulk             true: has List-Unsubscribe or List-Id; false: has neither
   labels           labels to add
   folder           "inbox", "archive" or a folder path such as "Work/Project"
@@ -69,7 +71,8 @@ import tomllib
 
 from . import bridge, config
 
-CONDITIONS = ("from", "from_not", "sender_name_not", "subject", "subject_not", "recipient", "bulk")
+CONDITIONS = ("from", "from_not", "sender_name_not", "subject", "subject_not", "recipient", "recipient_not",
+              "bulk")
 ACTIONS = ("labels", "folder", "star")
 PLAN_ONLY = ("history_folder",)
 INCOMING_KINDS = ("system", "folder")
@@ -140,12 +143,17 @@ def matches(rule, msg):
         return False
     if "subject_not" in rule and any(s.casefold() in subject for s in rule["subject_not"]):
         return False
-    if "recipient" in rule:
-        recipients = msg["to"] + msg["cc"]
+    recipients = [a.lower() for a in msg["to"] + msg["cc"]]
+
+    def recipient_hit(globs):
         # Sieve :matches knows only * and ?, so "[" is literal there too.
-        patterns = [p.lower().replace("[", "[[]") for p in rule["recipient"]]
-        if not any(fnmatch.fnmatchcase(a, p) for a in recipients for p in patterns):
-            return False
+        patterns = [p.lower().replace("[", "[[]") for p in globs]
+        return any(fnmatch.fnmatchcase(a, p) for a in recipients for p in patterns)
+
+    if "recipient" in rule and not recipient_hit(rule["recipient"]):
+        return False
+    if "recipient_not" in rule and recipient_hit(rule["recipient_not"]):
+        return False
     if "bulk" in rule and msg["bulk"] != rule["bulk"]:
         return False
     return True
@@ -190,6 +198,8 @@ def _tests(rule):
         tests.append(f'not header {cmp} :contains "Subject" {_qlist(rule["subject_not"])}')
     if "recipient" in rule:
         tests.append(f'address :all {cmp} :matches ["To", "Cc"] {_qlist(rule["recipient"])}')
+    if "recipient_not" in rule:
+        tests.append(f'not address :all {cmp} :matches ["To", "Cc"] {_qlist(rule["recipient_not"])}')
     if rule.get("bulk") is True:
         tests.append('anyof (exists "List-Unsubscribe", exists "List-Id")')
     elif rule.get("bulk") is False:
