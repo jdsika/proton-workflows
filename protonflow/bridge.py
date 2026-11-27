@@ -312,7 +312,8 @@ def verify_approval(plan, digest=None):
     if not plan.is_file():
         raise PermissionError(f"plan file not found: {plan}")
     if not approval.is_file():
-        raise PermissionError(f"no approval file: {approval.name} (write '<sha256>  <who/when>' next to the plan)")
+        raise PermissionError(f"no approval file: {approval.name} (the account owner runs "
+                              "`protonflow plan approve <file>`)")
     words = approval.read_text(encoding="utf-8-sig").split()
     approved = words[0].lower() if words else ""
     actual = (digest or plan_sha256(plan)).lower()
