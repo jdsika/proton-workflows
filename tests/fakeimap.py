@@ -107,6 +107,9 @@ class FakeServer:
         del self._out[:size]
         return data
 
+    # Newer Pythons (3.14+) read lines and literals from the socket itself.
+    recv = read
+
     def close(self):
         # A real socket dies with the connection; drop whatever it did not read.
         self._out.clear()
@@ -322,6 +325,10 @@ def make_connection(cls, server, state="AUTH"):
     conn.is_readonly = False
     conn.tagnum = 0
     conn._tls_established = False
+    # Set by IMAP4.__init__ in newer Pythons (3.14+); harmless in older ones.
+    conn._readbuf = []
+    conn._idle_responses = []
+    conn._idle_capture = False
     conn._mode_ascii()
     conn.tagpre = b"T"
     conn.tagre = re.compile(br"(?P<tag>T\d+) (?P<type>[A-Z]+) (?P<data>.*)", re.ASCII)
@@ -330,7 +337,9 @@ def make_connection(cls, server, state="AUTH"):
     conn.host, conn.port = "fake", 0
     conn._cmd_log_len, conn._cmd_log_idx, conn._cmd_log = 10, 0, {}
     server.close()
-    conn.sock = conn.file = server
+    conn.sock = server
+    if not isinstance(getattr(type(conn), "file", None), property):
+        conn.file = server   # older Pythons read through IMAP4.file
     return conn
 
 
