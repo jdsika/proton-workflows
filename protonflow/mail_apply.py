@@ -1,7 +1,7 @@
 """Apply an approved mail plan through the write gate, or undo it from its journal.
 
     protonflow plan check   <plan.json>
-    protonflow plan approve <plan.json | journal.jsonl>   (the account owner, in a terminal)
+    protonflow plan approve <plan.json | journal.jsonl | filter.sieve> ...   (the account owner)
     protonflow plan apply   <plan.json>
     protonflow plan undo    <journal.jsonl>
 
@@ -872,7 +872,23 @@ def load_plan(path):
     return plan, checker.check_plan(plan), checker.known is not None, digest
 
 
+def _approval_status(path, digest):
+    try:
+        bridge.verify_approval(path, digest)
+        return "approved: yes"
+    except PermissionError as exc:
+        return f"approved: no ({exc})"
+
+
 def cmd_check(args):
+    if args.plan.suffix == ".sieve":
+        from . import approval
+        text = args.plan.read_bytes()
+        digest = hashlib.sha256(text).hexdigest()
+        print(f"filter {args.plan.name}: {len(approval.sieve_rules(text.decode('utf-8')))} rules")
+        print(f"sha256: {digest}")
+        print(_approval_status(args.plan, digest))
+        return 0
     plan, problems, verified, digest = load_plan(args.plan)
     if isinstance(plan, dict) and isinstance(plan.get("actions"), list):
         print(f"plan {plan.get('plan_id')}: {len(plan['actions'])} actions")
@@ -883,48 +899,15 @@ def cmd_check(args):
         print(f"violation: {p}")
     print(f"sha256: {digest}")
     print("check: FAILED" if problems else "check: OK")
+    if not problems:
+        print(_approval_status(args.plan, digest))
     return 1 if problems else 0
 
 
 def cmd_approve(args, ask=input, interactive=None):
-    """Write `<file>.approved` after the account owner retyped the start of its sha256.
-
-    Only in an interactive terminal: approval is the owner's decision, never
-    a step an agent or script takes on its own.
-    """
-    if not (sys.stdin.isatty() if interactive is None else interactive):
-        raise PermissionError("approve needs the account owner at an interactive terminal")
-    target = args.file
-    if target.suffix == ".jsonl":
-        header, records, digest = read_journal(target)
-        actions = inverse_actions(records)
-        print(f"undo of journal {target.name} (plan {header['plan_id']}): {len(actions)} inverse actions")
-    else:
-        plan, problems, _, digest = load_plan(target)
-        if problems:
-            for p in problems:
-                print(f"violation: {p}")
-            raise PermissionError("the plan does not pass check; it cannot be approved")
-        actions = plan["actions"]
-        print(f"plan {plan['plan_id']}: {len(actions)} actions")
-        summary = target.with_name("summary.md")
-        if summary.is_file():
-            print(f"summary: {summary}")
-    print("\n".join(summarize(actions)))
-    print(f"sha256: {digest}")
-    # On Windows a null stdin passes isatty() and only fails at the first read.
-    try:
-        if ask("Type the first 8 characters of the sha256 to approve: ").strip().lower() != digest[:8]:
-            print("not approved")
-            return 1
-        note = ask("Note, e.g. who approved after which review (optional): ").strip()
-    except EOFError:
-        raise PermissionError("approve got no keyboard input: run it yourself in a terminal window") from None
-    approval = target.with_name(target.name + ".approved")
-    approval.write_text(f"{digest}  approved {dt.date.today().isoformat()} {note}".rstrip() + "\n",
-                        encoding="utf-8", newline="\n")
-    print(f"approved: {approval}")
-    return 0
+    """The account owner approves plans, journals or filters (see protonflow/approval.py)."""
+    from . import approval
+    return approval.run(args.files, terminal=args.terminal, ask=ask, interactive=interactive)
 
 
 def execute(conn, journal, actions, locate):
@@ -1011,9 +994,12 @@ def cmd_undo(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("check", help="validate a plan offline").add_argument("plan", type=pathlib.Path)
-    sub.add_parser("approve", help="account owner: approve a plan or journal by its sha256 (interactive)"
-                   ).add_argument("file", type=pathlib.Path)
+    sub.add_parser("check", help="validate a plan offline; with a .sieve file, show its sha256 and approval"
+                   ).add_argument("plan", type=pathlib.Path)
+    approve = sub.add_parser("approve", help="account owner: explain and approve plans, journals or filters "
+                             "(window on the desktop, else terminal)")
+    approve.add_argument("files", type=pathlib.Path, nargs="+")
+    approve.add_argument("--terminal", action="store_true", help="ask in the terminal instead of a window")
     sub.add_parser("apply", help="apply an approved plan").add_argument("plan", type=pathlib.Path)
     sub.add_parser("undo", help="reverse an applied journal").add_argument("journal", type=pathlib.Path)
     args = parser.parse_args(argv)

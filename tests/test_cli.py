@@ -109,7 +109,7 @@ class ApproveTests(unittest.TestCase):
     def approve(self, answers, interactive=True):
         answers = iter(answers)
         with contextlib.redirect_stdout(io.StringIO()):
-            return mail_apply.cmd_approve(argparse.Namespace(file=self.plan),
+            return mail_apply.cmd_approve(argparse.Namespace(files=[self.plan], terminal=True),
                                           ask=lambda prompt: next(answers), interactive=interactive)
 
     def test_refuses_without_a_terminal(self):
@@ -120,8 +120,52 @@ class ApproveTests(unittest.TestCase):
         def eof(prompt):
             raise EOFError
         with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(PermissionError):
-            mail_apply.cmd_approve(argparse.Namespace(file=self.plan), ask=eof, interactive=True)
+            mail_apply.cmd_approve(argparse.Namespace(files=[self.plan], terminal=True), ask=eof,
+                                   interactive=True)
         self.assertFalse(self.plan.with_name("plan.json.approved").exists())
+
+    def test_window_is_used_and_falls_back_to_the_terminal(self):
+        from protonflow import approval
+        with mock.patch.object(approval, "approve_window", side_effect=lambda items: [items[0].approve("ok")]),                 contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(mail_apply.cmd_approve(argparse.Namespace(files=[self.plan], terminal=False)), 0)
+        self.assertEqual(mail_apply.bridge.verify_approval(self.plan), self.digest)
+        self.plan.with_name("plan.json.approved").unlink()
+        answers = iter([self.digest[:8], ""])
+        with mock.patch.object(approval, "approve_window", side_effect=RuntimeError("no display")),                 contextlib.redirect_stdout(io.StringIO()):
+            code = mail_apply.cmd_approve(argparse.Namespace(files=[self.plan], terminal=False),
+                                          ask=lambda prompt: next(answers), interactive=True)
+        self.assertEqual(code, 0)
+
+    def test_a_file_changed_after_it_was_shown_is_not_approved(self):
+        from protonflow import approval
+        item = approval.Item(self.plan)
+        self.plan.write_text(self.plan.read_text(encoding="utf-8").replace("Waiting", "Other"), encoding="utf-8")
+        with self.assertRaises(PermissionError):
+            item.approve()
+        self.assertFalse(self.plan.with_name("plan.json.approved").exists())
+
+    def test_explains_actions_and_undo_limits(self):
+        from protonflow import approval
+        actions = [{"type": "create_folder", "path": "IT"},
+                   {"type": "remove_label", "label": "Imported", "messages": [
+                       {"uid": 1, "folder": "INBOX"}, {"uid": 2, "folder": "Sent"}]},
+                   {"type": "delete_empty_label", "name": "Imported"}]
+        text = "\n".join(approval.explain(actions) + approval.undo_limits(actions))
+        self.assertIn("Create the folders IT.", text)
+        self.assertIn("Remove the label Imported from 2 messages (INBOX 1, Sent 1)", text)
+        self.assertIn("cannot put the label Imported back on 1 messages in Sent", text)
+
+    def test_filter_is_explained_and_approved_like_a_plan(self):
+        from protonflow import approval
+        sieve = self.tmp / "filters.sieve"
+        sieve.write_text('require ["fileinto"];\n# Bill: invoices (Example)\nif address :is "from" "a@example.com" '
+                         '{\n    fileinto "Finance";\n    return;\n}\n', encoding="utf-8", newline="\n")
+        item = approval.Item(sieve)
+        self.assertEqual(approval.sieve_rules(sieve.read_text(encoding="utf-8")), ["Bill: invoices (Example)"])
+        self.assertTrue(item.approvable)
+        self.assertIn("NO review file", item.text())
+        item.approve()
+        self.assertEqual(mail_apply.bridge.verify_approval(sieve), item.digest)
 
     def test_pass_item_without_input_stops_cleanly(self):
         with mock.patch.object(sys.stdin, "isatty", return_value=True), \

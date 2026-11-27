@@ -21,18 +21,29 @@ reviewed and explicitly approved before it runs.** This applies to Mail
    review) or explicitly accepted. The review is stored next to the plan.
 4. **Approve.** The account owner explicitly approves *that* plan,
    identified by its SHA-256, after reading the review. Approval never
-   carries over to a different or regenerated plan. The owner runs, in
-   their own terminal:
+   carries over to a different or regenerated plan. The owner runs (in a
+   terminal, or with `!` from inside an agent session such as Claude Code):
 
    ```
-   protonflow plan check   <plan.json>    validates offline, prints the sha256
-   protonflow plan approve <plan.json>    owner retypes the first 8 hex digits
+   protonflow plan approve <file> [<file> ...]    plans, undo journals, filters (.sieve)
    ```
 
-   `approve` refuses to run without an interactive terminal, so an agent
-   cannot approve its own plan. It writes `<plan>.json.approved` next to the
-   plan: the sha256 first, then the date and a free-text note. Writing that
-   file in a text editor is equivalent.
+   A window opens on the owner's desktop (tkinter, part of Python on
+   macOS, Linux and Windows). For each file it shows in plain words what
+   will change, what an undo could not restore, and which review file names
+   this exact sha256, or a warning that none does. Buttons open the file and
+   its `summary.md`. The owner ticks what they approve and clicks *Approve
+   checked*. Without a desktop (SSH, a server, a Python without Tk), or with
+   `--terminal`, the same explanation is printed and the owner retypes the
+   first 8 hex digits of each sha256 instead.
+
+   An agent may start the command, but only the person can click the window
+   or type into the terminal; AGENTS.md forbids agents to run it at all. The
+   approval binds the bytes that were shown: a file that changed after it was
+   shown is not approved. It writes `<file>.approved` next to the file: the
+   sha256 first, then the date and a free-text note.
+   `protonflow plan check <file>` prints the sha256 and whether it is
+   approved.
 5. **Apply.** `protonflow plan apply <plan.json>` reads the plan
    file once, hashes exactly those bytes, runs the offline check on them and
    then asks `bridge.connect(reason, approved_plan=<plan>, digest=…)` for a
@@ -78,6 +89,8 @@ reviewed and explicitly approved before it runs.** This applies to Mail
    intent is judged from the unmatched list and from the mail itself.
 8. **Filters** are installed in the web app (Bridge cannot manage them): the
    labels and folders a filter names are created first (their own plan), the
+   filter file is approved like a plan (`<file>.sieve.approved`, verified
+   with `protonflow plan check <file>.sieve` right before installing), the
    approved text is pasted, its hash is checked in the page before Save and
    again after a reload, and "Apply filter to existing emails" is never used.
    Rollback restores the previous filter text before any undo deletes the

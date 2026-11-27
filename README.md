@@ -101,8 +101,8 @@ uv run protonflow <command> --help       # options of one command
 | `rules sieve` | Generates the Sieve filter from the rules | no |
 | `rules plan` / `rules refile` | Writes a plan: labels, stars, moves | no (plan only) |
 | `labels clear` | Writes a plan that takes labels off all their messages | no (plan only) |
-| `plan check` | Validates a plan offline and prints its sha256 | no |
-| `plan approve` | The account owner approves a plan or journal (interactive) | no |
+| `plan check` | Validates a plan (or a filter) offline, prints its sha256 and whether it is approved | no |
+| `plan approve` | The account owner approves plans, undo journals and filters in a window that explains each | no |
 | `plan apply` | Applies an approved plan, journaled | **yes** |
 | `plan undo` | Reverses an applied journal (needs its own approval) | **yes** |
 | `probe` | Does the installed filter do what the rules intend? | no |
@@ -125,8 +125,13 @@ The full process, from analysis to a sorted mailbox, is in
 
 The repo is meant to be used together with a coding agent (Claude Code,
 Codex, …). [AGENTS.md](AGENTS.md) holds its instructions; `CLAUDE.md`
-points to it. The agent reads, analyzes and prepares plans. Only you approve
-them, with `protonflow plan approve` in your own terminal.
+points to it. The agent reads, analyzes and prepares plans, has them
+reviewed, and then gives you one line to run, for example
+`! uv run protonflow plan approve <plan.json> <filter.sieve>` in Claude Code
+(or the same without `!` in a terminal). A window opens that explains each
+change in plain words, what an undo could not restore and which review
+covers it; you tick what you approve. Without a desktop, the terminal asks
+instead.
 
 To let the agent read Pass without your own session, give it a scoped Proton
 Pass agent token with access to the Bridge item's vault only:
@@ -180,6 +185,7 @@ protonflow/          Python package (standard library only)
   config.py          per-account settings from the env file
   creds.py           Proton Pass access through pass-cli
   bridge.py          guarded IMAP connection: read-only, or gated by an approved plan
+  approval.py        the owner's approval: explains plans and filters, window or terminal
   mail_*.py          one module per command (inventory, snapshot, report, rules, labels, apply, probe, expected, overview)
 tests/               unit tests against an in-memory IMAP server
 examples/profile/    example rules and expected documents, copied by `init`

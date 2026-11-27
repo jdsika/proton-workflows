@@ -35,9 +35,13 @@ report the failing line and its hint; do not work around it.
    creating or deleting folders and labels, filters, settings) goes through
    [docs/write-gate.md](docs/write-gate.md).
 2. **Never approve.** Never write, edit or copy a `*.approved` file, and
-   never run `protonflow plan approve` or `protonflow pass-item`: they are
-   the person's own steps in their own terminal. Tell them the exact command
-   and the sha256 to check.
+   never run `protonflow plan approve` or `protonflow pass-item` yourself:
+   they are the person's own steps. Give them one ready-to-run line with
+   every file to approve, e.g.
+   `! uv run protonflow --env .env.work plan approve <plan.json> <filter.sieve>`
+   (the `!` runs it from inside Claude Code; a terminal works as well).
+   `plan approve` opens a window that explains each file. Before that,
+   summarize in chat what each file changes and where its review is.
 3. **An independent review comes before approval.** For every plan, have
    a reviewer with fresh context (a subagent or another person) try to break
    it, give it the plan and its `summary.md`, not your conclusions. Store the
@@ -85,8 +89,9 @@ ask for their Proton password.
 - **Reading** filters (to compare them with the rules) needs no approval.
 - **Changing** a filter is a write: the generated Sieve file
   (`protonflow rules sieve` prints its sha256), the review and the person's
-  approval come first. The labels and folders the filter names are created
-  before it (their own plan).
+  approval (`plan approve <file>.sieve`) come first; right before installing,
+  `protonflow plan check <file>.sieve` must say `approved: yes`. The labels
+  and folders the filter names are created before it (their own plan).
 - Paste the approved text unchanged, check its sha256 in the page before
   saving and again after a reload. Disable old filters instead of deleting
   them. Never use "Apply filter to existing emails": existing mail is
