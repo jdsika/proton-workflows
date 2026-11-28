@@ -1,0 +1,20 @@
+# Per-account settings and data: never commit.
+.env
+.env.*
+!.env.example
+/profile/
+/data/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+uv.lock
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
