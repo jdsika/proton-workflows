@@ -1,0 +1,17 @@
+# Recurring documents that must arrive. `protonflow expected` reports every
+# period in which one is missing. Same sender/subject conditions as the mail
+# rules; all keys are explained in `protonflow expected --help`.
+
+[[doc]]
+name = "Invoice (Example Supplier)"
+from = ["@billing.example.com"]
+subject = ["invoice"]
+every = "month"
+due = 5
+
+[[doc]]
+name = "Annual statement (Example Bank)"
+from = ["statements@bank.example"]
+subject = ["annual statement"]
+every = "year"
+due = "02-28"
